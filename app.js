@@ -1,7 +1,8 @@
 (() => {
 'use strict';
-
-  const SUPABASE_URL = "https://zmminethmyaqgayaqqte.supabase.co";
+// رابط الربط مع Supabase — ثابت داخل الملف، مش محتاج تدخله يدوياً
+// ده المفتاح العام Publishable فقط (مخصص للواجهة) — مش مفتاح service_role
+const SUPABASE_URL = "https://zmminethmyaqgayaqqte.supabase.co";
 const SUPABASE_KEY = "sb_publishable_34nkKdzJYwYiIQgYlyGzVg_jDn-dWuO";
 const SERVICES=[
 {id:'goods',title:'نقل أغراض',sub:'أثاث، أجهزة، كراتين، بضائع وتوصيلات — خدمة يلا توكتوك الوحيدة',icon:'📦',color:'blue'}
@@ -15,6 +16,11 @@ const $=s=>document.querySelector(s), esc=v=>String(v??'').replace(/[&<>"']/g,c=
 const money=n=>`${Number(n||0).toLocaleString('ar-EG')} ج.م`, uid=()=>`yt-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
 const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k)||JSON.stringify(d))}catch{return d}}, write=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
 const state={screen:'auth',service:'goods',requests:read('yt_requests',[]),offers:read('yt_offers',[]),users:read('yt_users',[]),ratings:read('yt_ratings',[]),expenses:read('yt_expenses',[]),topups:read('yt_topups',[]),topupMethod:'vodafone',activeId:null,user:read('yt_user',null),authMode:'login',authRole:'customer',toast:'',workers:0,showOffers:true,map:null,mapMarkers:[],routeLayer:null,mapTarget:'pickup',pickupPoint:null,dropPoint:null,deliveryPhoto:'',afterPhoto:'',afterPhotoByRequest:{},db:read('yt_db_config',{mode:'local',projectName:'Yalla Toktok',accountName:'مالك التطبيق',url:'',key:'',emergency:'123'}),dbTest:null,adminTab:'users',mapType:'streets',adminDriverId:null};
+// لو إعدادات Supabase فاضية (جهاز جديد أو localStorage اتمسح) — ارجع للرابط الثابت تلقائياً، ومتخليش التطبيق يقع محلي
+if(!state.db.url) state.db.url = SUPABASE_URL;
+if(!state.db.key) state.db.key = SUPABASE_KEY;
+if(state.db.url) state.db.mode = 'supabase';
+try{ localStorage.setItem('yt_db_config', JSON.stringify(state.db)); }catch{}
 if(!state.db.wallets)state.db.wallets={vodafone:'',instapay:'',orange:'',etisalat:'',bank:''};if(state.db.topupFeePct==null)state.db.topupFeePct=0;
 const save=()=>{write('yt_requests',state.requests);write('yt_offers',state.offers);write('yt_users',state.users);write('yt_ratings',state.ratings);write('yt_expenses',state.expenses);write('yt_topups',state.topups);scheduleAutoSync();};
 async function hashPassword(value){if(!crypto?.subtle)throw Error('افتح التطبيق من HTTPS أو localhost لتأمين كلمة المرور');const bytes=new TextEncoder().encode(value);const digest=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('')}
