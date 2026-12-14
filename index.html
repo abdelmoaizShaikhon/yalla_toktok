@@ -6,6 +6,11 @@
 <title>يلا توكتوك</title>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<!-- ✅ أيقونة العنوان باللوجو -->
+<link rel="icon" type="image/jpeg" href="./assets/yalla-toktok-logo.jpg">
+<link rel="shortcut icon" type="image/jpeg" href="./assets/yalla-toktok-logo.jpg">
+<link rel="apple-touch-icon" href="./assets/yalla-toktok-logo.jpg">
+<meta name="theme-color" content="#ef7d2e">
 <style>
 :root{
   --bg:#f6f4f1; --card:#fff; --ink:#1f2328; --muted:#6b7280;
@@ -169,7 +174,6 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand)}
 .target-btn.active{background:var(--brand)!important;color:#fff!important;border-color:var(--brand)!important}
 .sync-badge{font-size:11px;padding:3px 8px;border-radius:999px;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0}
 .sync-badge.err{background:#fee2e2;color:#991b1b;border-color:#fecaca}
-.sync-badge.warn{background:#fff8ef;color:#92400e;border-color:#fde68a}
 </style>
 </head>
 <body>
@@ -215,10 +219,9 @@ const state = {
       baseFare: 20, perKm: 6, minFare: 30, porterFee: 10,
       surgeFactor: 1, surgeThreshold: 6, surgeStep: 0.1
     },
-    // ✅ إعدادات المطور
     dbProjectName: 'Yalla Toktok',
     dbAccountName: 'مالك التطبيق',
-    dbStatus: 'unknown', // unknown | connected | error
+    dbStatus: 'unknown',
     googleMapsKey: '',
     googleMapsEnabled: false,
     otpEnabled: false,
@@ -239,7 +242,7 @@ const state = {
   syncing: false, syncError: '', lastSync: null, ready: false,
   calcDistanceKm: 0, autoPrice: null,
   editProfile: false,
-  dbStats: {users: 0, requests: 0, offers: 0, topups: 0, expenses: 0, ratings: 0, tables: 0, status: '—'}
+  dbStats: {users: 0, requests: 0, offers: 0, topups: 0, expenses: 0, ratings: 0, tables: 7, status: '—'}
 };
 
 // =========================================================
@@ -272,15 +275,6 @@ async function sbUpsert(table, body, conflict = 'local_id') {
     state.syncError = '';
     return await r.json().catch(() => null);
   } catch (e) { state.syncError = e.message; return null; }
-}
-
-async function sbCount(table) {
-  try {
-    const r = await fetch(sbUrl(`/rest/v1/${table}?select=local_id`), {headers: sbHeaders()});
-    if (!r.ok) return 0;
-    const j = await r.json();
-    return Array.isArray(j) ? j.length : 0;
-  } catch { return 0; }
 }
 
 // =========================================================
@@ -402,7 +396,7 @@ const ratingToRow = r => ({
 });
 
 // =========================================================
-// مزامنة Supabase
+// مزامنة
 // =========================================================
 let syncTimer = null, syncing = false, pendingSync = false;
 
@@ -429,14 +423,10 @@ async function syncAll(silent = false) {
     state.ratings = raRows.filter(x => x.local_id).map(rowToRating);
 
     state.dbStats = {
-      users: state.users.length,
-      requests: state.requests.length,
-      offers: state.offers.length,
-      topups: state.topups.length,
-      expenses: state.expenses.length,
-      ratings: state.ratings.length,
-      tables: 7,
-      status: state.syncError ? 'error' : 'connected'
+      users: state.users.length, requests: state.requests.length,
+      offers: state.offers.length, topups: state.topups.length,
+      expenses: state.expenses.length, ratings: state.ratings.length,
+      tables: 7, status: state.syncError ? 'error' : 'connected'
     };
     state.settings.dbStatus = state.syncError ? 'error' : 'connected';
 
@@ -447,16 +437,13 @@ async function syncAll(silent = false) {
           state.user = null; saveSession(null);
           toast('حسابك محظور');
           state.screen = 'auth';
-        } else {
-          state.user = fresh; saveSession(fresh);
-        }
+        } else { state.user = fresh; saveSession(fresh); }
       } else {
         state.user = null; saveSession(null);
         state.screen = 'auth';
       }
     }
 
-    // تحميل الإعدادات من السحابة (merged)
     sRows.forEach(row => {
       if (row.key === 'app') {
         const val = row.value || {};
@@ -472,16 +459,13 @@ async function syncAll(silent = false) {
       }
     });
 
-    // رفع التغييرات المحلية (سيتم تخطي المحظورين)
     for (const r of state.requests) await sbUpsert('requests', reqToRow(r));
     for (const o of state.offers) await sbUpsert('offers', offerToRow(o));
     for (const u of state.users) await sbUpsert('users', userToRow(u));
 
     state.lastSync = new Date();
     state.ready = true;
-  } catch (e) {
-    state.syncError = e.message;
-  }
+  } catch (e) { state.syncError = e.message; }
   syncing = false; state.syncing = false;
   if (pendingSync) { pendingSync = false; scheduleSync(300); }
 
@@ -587,11 +571,9 @@ function computeAutoPrice(distanceKm, workers = 0) {
   const delivery = Math.max(minFare, (base + distanceKm * perKm) * surge);
   const porter = workers * porterFee;
   return {
-    distanceKm: +distanceKm.toFixed(2),
-    surge: +surge.toFixed(2),
+    distanceKm: +distanceKm.toFixed(2), surge: +surge.toFixed(2),
     activeRequests: activeRequestsCount(),
-    deliveryPrice: Math.round(delivery),
-    porterPrice: porter,
+    deliveryPrice: Math.round(delivery), porterPrice: porter,
     total: Math.round(delivery + porter)
   };
 }
@@ -602,9 +584,9 @@ async function refreshAutoPrice() {
   if (box) {
     box.innerHTML = `
       <b>السعر المقترح تلقائياً: ${money(info.total)}</b>
-      <span>المسافة (أقرب توصيلة): ${info.distanceKm} كم · التوصيل: ${money(info.deliveryPrice)} · المشال: ${money(info.porterPrice)}</span>
-      <span>معامل زيادة الطلب الحالي: ×${info.surge} (طلبات نشطة: ${info.activeRequests})</span>
-      <small>يمكنك تعديل السعر يدوياً بالأسفل إذا أردت.</small>`;
+      <span>المسافة: ${info.distanceKm} كم · التوصيل: ${money(info.deliveryPrice)} · المشال: ${money(info.porterPrice)}</span>
+      <span>معامل الزيادة: ×${info.surge} (طلبات نشطة: ${info.activeRequests})</span>
+      <small>يمكنك التعديل يدوياً بالأسفل.</small>`;
   }
   const f = document.getElementById('bookingForm');
   if (f && !f.dataset.userEdited) {
@@ -634,8 +616,8 @@ const toast = m => {
 
 const PERMS = {
   customer: ['طلب خدمة','متابعة طلبه','تقييم السائق'],
-  driver: ['استقبال الطلبات','إرسال عروض','مشاركة الموقع','طلب شحن الرصيد (بموافقة الأدمن)'],
-  admin: ['إدارة المستخدمين','توزيع الأوردرات','الحسابات المالية','حسابات السائقين','حظر الحسابات','إعدادات التطبيق والتسعير'],
+  driver: ['استقبال الطلبات','إرسال عروض','مشاركة الموقع','طلب شحن الرصيد'],
+  admin: ['إدارة المستخدمين','توزيع الطلبات','الحسابات المالية','حسابات السائقين','حظر الحسابات','إعدادات التطبيق والتسعير'],
   developer: ['كل صلاحيات الأدمن','إنشاء مدير','إعدادات قاعدة البيانات والهوية','الربط والخرائط و OTP']
 };
 
@@ -675,6 +657,14 @@ const syncBadge = () => state.syncError
 const logoUrl = () => state.settings.logoUrl || './assets/yalla-toktok-logo.jpg';
 const appName = () => state.settings.appName || 'يلا توكتوك';
 const appTagline = () => state.settings.appTagline || 'مشوارك ونقلتك في الأقصر';
+
+// ✅ تحديث أيقونة العنوان ديناميكياً
+function updateFavicon() {
+  const url = logoUrl();
+  const links = document.querySelectorAll('link[rel*="icon"], link[rel="apple-touch-icon"]');
+  if (links.length) links.forEach(l => { l.href = url; });
+  else { const l = document.createElement('link'); l.rel = 'icon'; l.href = url; document.head.appendChild(l); }
+}
 
 const header = () => `<header class="topbar">
   <div class="brand"><img src="${esc(logoUrl())}" alt="${esc(appName())}"><div><b>${esc(appName())}</b><small>${esc(appTagline())}</small></div></div>
@@ -726,7 +716,7 @@ function booking() {
   const s = SERVICES.find(x => x.id === state.service) || SERVICES[0];
   return `<main class="page">
   <button class="back-link" data-action="go" data-screen="home">${icon('back')} رجوع للخدمات</button>
-  <div class="page-title"><span class="kicker">طلب جديد</span><h1>تفاصيل النقل والتوصيل</h1><p>حدد المواقع والحمولة — سيُحسب السعر تلقائياً من أقرب توصيلة مع زيادة وقت الطلب.</p></div>
+  <div class="page-title"><span class="kicker">طلب جديد</span><h1>تفاصيل النقل والتوصيل</h1><p>حدد المواقع والحمولة — سيُحسب السعر تلقائياً من أقرب توصيلة + زيادة وقت الطلب.</p></div>
   <form id="bookingForm">
     <div class="selected-service"><span>${s.icon}</span><div><b>${s.title}</b><small>خدمة داخل الأقصر والمناطق القريبة</small></div><button type="button" data-action="go" data-screen="home">تغيير</button></div>
 
@@ -745,9 +735,9 @@ function booking() {
     </div>
 
     <div class="form-section"><h3>🛺 مواصفات التوكتوك</h3>
-      <label class="field-label">نوع التوكتوك<select name="toktokType" required><option value="">اختر النوع</option><option>توكتوك مكشوف</option><option>توكتوك صندوق</option></select></label>
-      <label class="field-label">هل السائق لديه عمال تحميل؟<select name="driverLoaders"><option value="no">لا</option><option value="yes">نعم</option></select></label>
-      <div class="workers-box"><div><b>عدد عمال التحميل المطلوبين</b><small>حدد العدد المطلوب.</small></div>
+      <label class="field-label">نوع التوكتوك<select name="toktokType" required><option value="">اختر</option><option>توكتوك مكشوف</option><option>توكتوك صندوق</option></select></label>
+      <label class="field-label">عمال تحميل؟<select name="driverLoaders"><option value="no">لا</option><option value="yes">نعم</option></select></label>
+      <div class="workers-box"><div><b>عدد عمال التحميل</b><small>حدد العدد.</small></div>
         <div class="stepper"><button type="button" data-action="workers" data-delta="-1">−</button><b id="workersCount">${state.workers}</b><button type="button" data-action="workers" data-delta="1">+</button></div>
       </div>
       <label class="field-label">وصف الحمولة<textarea name="details" rows="3"></textarea></label>
@@ -756,12 +746,11 @@ function booking() {
     <div class="form-section price-section"><h3>💰 السعر المقترح للرحلة</h3>
       <div id="autoPriceBox" class="auto-price-box"><b>السعر المقترح تلقائياً: —</b><span>اختر الاستلام والوصول أولاً</span></div>
       <label class="field-label">أجرة التوصيل<input name="deliveryPrice" type="number" min="0" required placeholder="تلقائي"></label>
-      <label class="field-label">أجرة المشال / التحميل<input name="porterPrice" type="number" min="0" value="0"></label>
-      <div class="price-input"><input name="price" id="totalPrice" type="number" min="1" required placeholder="الإجمالي المقترح"><span>جنيه مصري</span></div>
+      <label class="field-label">أجرة المشال<input name="porterPrice" type="number" min="0" value="0"></label>
+      <div class="price-input"><input name="price" id="totalPrice" type="number" min="1" required placeholder="الإجمالي"><span>جنيه</span></div>
     </div>
 
-    <button class="primary-btn full submit-btn">تأكيد الطلب واستقبال العروض ${icon('arrow')}</button>
-    <div class="secure-note">🔒 لن يتم تأكيد السائق إلا بعد موافقتك على عرضه.</div>
+    <button class="primary-btn full submit-btn">تأكيد الطلب ${icon('arrow')}</button>
   </form></main>`;
 }
 
@@ -775,8 +764,8 @@ const requestCard = r => `<button class="request-card" data-action="open-request
 function orders() {
   const list = state.requests.filter(r => r.customerId === user()?.id);
   return `<main class="page">
-    <div class="page-title"><span class="kicker">متابعة الطلبات</span><h1>طلباتي</h1><p class="hint">${state.ready ? '☁️ الطلبات محفوظة في Supabase' : '⏳ جارٍ التحميل…'}</p></div>
-    ${list.length ? list.map(requestCard).join('') : empty('🧾','لا توجد طلبات','ابدأ بطلب خدمة نقل أو توصيل.','home')}
+    <div class="page-title"><span class="kicker">متابعة الطلبات</span><h1>طلباتي</h1><p class="hint">${state.ready ? '☁️ محفوظة في Supabase' : '⏳ تحميل…'}</p></div>
+    ${list.length ? list.map(requestCard).join('') : empty('🧾','لا توجد طلبات','ابدأ بطلب نقل.','home')}
   </main>`;
 }
 
@@ -788,9 +777,9 @@ function driver() {
   if (!approved) {
     return `<main class="page">
       <div class="page-title"><span class="kicker">منطقة السائق</span><h1>حسابك قيد المراجعة</h1></div>
-      <div class="form-section"><h3>⏳ حسابك قيد المراجعة</h3>
-      <p class="hint">لن تتمكن من استقبال الطلبات إلا بعد موافقة الأدمن على مستنداتك.</p>
-      <button class="outline-btn full" data-action="refresh">🔄 تحديث الحالة</button></div>
+      <div class="form-section"><h3>⏳ قيد المراجعة</h3>
+      <p class="hint">لن تتمكن من استقبال الطلبات إلا بعد موافقة الأدمن.</p>
+      <button class="outline-btn full" data-action="refresh">🔄 تحديث</button></div>
     </main>`;
   }
 
@@ -801,22 +790,22 @@ function driver() {
 
     <div class="topup-card"><h3>💰 طلب شحن رصيد</h3>
       <form id="topupForm">
-        <label class="field-label">المبلغ (جنيه)<input name="amount" id="topupAmount" type="number" min="1" required></label>
+        <label class="field-label">المبلغ (جنيه)<input name="amount" type="number" min="1" required></label>
         <label class="field-label">طريقة الدفع<select name="method" id="topupMethodSelect">${PAY_METHODS.map(m => `<option value="${m.id}" ${state.topupMethod === m.id ? 'selected' : ''}>${m.name}</option>`).join('')}</select></label>
         <div class="topup-target"><b>حوّل على:</b> <span>${esc(walletFor(state.topupMethod)) || '— لم يسجل الأدمن رقماً —'}</span></div>
         <label class="checkline"><input name="transferred" type="checkbox" required> أؤكد التحويل</label>
-        <button class="primary-btn full">إرسال الطلب للأدمن</button>
+        <button class="primary-btn full">إرسال الطلب</button>
       </form>
     </div>
 
     <h3>رحلاتي الحالية والسابقة</h3>
     ${mine.map(r => `<div class="driver-request">
-      <b>${STATUS[r.status] || r.status}</b>
+      <b>${STATUS[r.status]}</b>
       <p>${esc(r.pickup)} ← ${esc(r.dropoff)}</p>
       <p>الإجمالي: ${money(r.acceptedPrice || r.price)}</p>
       ${r.status === 'accepted' ? `<button class="primary-btn full" data-action="driver-start" data-id="${r.id}">بدء الرحلة</button>` : ''}
       ${r.status === 'in_progress' ? `<label class="field-label">صورة إثبات<input type="file" accept="image/*" capture="environment" data-delivery-proof="${r.id}"></label><button class="primary-btn full" data-action="driver-complete" data-id="${r.id}">إنهاء الرحلة</button>` : ''}
-    </div>`).join('') || '<p class="hint">لا توجد رحلات مسندة إليك.</p>'}
+    </div>`).join('') || '<p class="hint">لا توجد رحلات.</p>'}
 
     <h3>طلبات جديدة</h3>
     ${avail.map(r => `<div class="driver-request">
@@ -859,9 +848,27 @@ function requestDetails() {
   </main>`;
 }
 
-// =========================================================
-// صفحة الحساب مع تعديل البيانات
-// =========================================================
+// ✅ دالة earnings للسائق
+function earnings() {
+  const me = user()?.id;
+  const all = state.requests.filter(r => r.driverId === me && ['accepted','in_progress','completed'].includes(r.status));
+  const done = all.filter(r => r.status === 'completed');
+  const fee = Number(state.settings.commission || 0);
+  const sum = x => x.reduce((s,r) => s + Number(r.acceptedPrice || r.price || 0), 0);
+  const g = arr => { const gr = sum(arr); return {gross: gr, comm: gr * fee / 100, net: gr - gr * fee / 100}; };
+  const a = g(done);
+  return `<main class="page">
+    <div class="page-title"><span class="kicker">حسابات السائق</span><h1>أرباحي</h1></div>
+    <div class="driver-rating-card"><b>💰 رصيدي الحالي: ${money(getBalance(me))}</b></div>
+    <div class="driver-rating-card"><b>⭐ تقييمي</b> ${ratingBadge(me)}<small>رحلات مكتملة: ${done.length}</small></div>
+    <div class="earnings-card"><small>صافي أرباحي</small><strong>${money(a.net)}</strong><p>إجمالي ${money(a.gross)} · عمولة التطبيق ${fee}% (${money(a.comm)})</p></div>
+    <h3>الرحلات الجارية والمقبولة</h3>
+    ${all.filter(r => r.status !== 'completed').map(r => `<div class="request-card">${esc(r.pickup)} ← ${esc(r.dropoff)} <b>${money(r.acceptedPrice || r.price)}</b><small> · ${STATUS[r.status]}</small></div>`).join('') || '<p class="hint">لا توجد رحلات جارية.</p>'}
+    <h3>كل الرحلات المكتملة</h3>
+    ${done.map(r => `<div class="request-card">${esc(r.pickup)} ← ${esc(r.dropoff)} <b>${money(r.acceptedPrice || r.price)}</b><small> · ${new Date(r.createdAt).toLocaleDateString('ar-EG')}</small></div>`).join('') || '<p class="hint">لا توجد أرباح مسجلة بعد.</p>'}
+  </main>`;
+}
+
 function profile() {
   const u = user();
   return `<main class="page">
@@ -876,13 +883,13 @@ function profile() {
         <h3>✏️ تعديل بياناتي</h3>
         <label class="field-label">الاسم<input name="name" required value="${esc(u?.name || '')}"></label>
         <label class="field-label">رقم الهاتف<input name="phone" required value="${esc(u?.phone || '')}"></label>
-        <label class="field-label">كلمة مرور جديدة (اتركها فارغة لو لا تريد التغيير)<input name="password" type="password" minlength="6" placeholder="••••••"></label>
+        <label class="field-label">كلمة مرور جديدة (اختياري)<input name="password" type="password" minlength="6" placeholder="••••••"></label>
         ${u?.role === 'driver' ? `<label class="field-label">رقم التوكتوك<input name="toktokNumber" value="${esc(u?.toktokNumber || '')}"></label>` : ''}
         <div class="row-actions">
           <button class="primary-btn" type="submit">💾 حفظ</button>
           <button class="outline-btn" type="button" data-action="cancel-edit-profile">إلغاء</button>
         </div>
-        <small class="hint">🔒 التعديل يخص حسابك فقط ولا يؤثر على الآخرين.</small>
+        <small class="hint">🔒 التعديل يخص حسابك فقط.</small>
       </form>` : `
       <button class="outline-btn full" data-action="edit-profile">✏️ تعديل بياناتي</button>`}
 
@@ -946,7 +953,6 @@ function adminTopupsHTML() {
   </div>`;
 }
 
-// ✅ إعدادات الأدمن — التسعير + المحافظ + العمولة + الطوارئ
 function adminSettingsHTML() {
   const p = state.settings.pricing;
   return `<div class="form-section"><h3>⚙️ إعدادات التطبيق والتسعير</h3>
@@ -958,10 +964,10 @@ function adminSettingsHTML() {
     <label class="field-label">أجرة أساسية<input id="pr_baseFare" type="number" min="0" value="${p.baseFare}"></label>
     <label class="field-label">سعر الكيلو<input id="pr_perKm" type="number" min="0" step="0.5" value="${p.perKm}"></label>
     <label class="field-label">أقل أجرة<input id="pr_minFare" type="number" min="0" value="${p.minFare}"></label>
-    <label class="field-label">أجرة المشال لكل عامل<input id="pr_porterFee" type="number" min="0" value="${p.porterFee}"></label>
-    <label class="field-label">معامل زيادة وقت الذروة (Surge)<input id="pr_surgeFactor" type="number" min="1" step="0.05" value="${p.surgeFactor}"></label>
-    <label class="field-label">حد الطلبات لبداية الزيادة<input id="pr_surgeThreshold" type="number" min="0" value="${p.surgeThreshold}"></label>
-    <label class="field-label">الزيادة لكل طلب فوق الحد<input id="pr_surgeStep" type="number" min="0" step="0.01" value="${p.surgeStep}"></label>
+    <label class="field-label">أجرة المشال<input id="pr_porterFee" type="number" min="0" value="${p.porterFee}"></label>
+    <label class="field-label">معامل الزيادة (Surge)<input id="pr_surgeFactor" type="number" min="1" step="0.05" value="${p.surgeFactor}"></label>
+    <label class="field-label">حد الطلبات للزيادة<input id="pr_surgeThreshold" type="number" min="0" value="${p.surgeThreshold}"></label>
+    <label class="field-label">الزيادة لكل طلب<input id="pr_surgeStep" type="number" min="0" step="0.01" value="${p.surgeStep}"></label>
     <button class="primary-btn full" data-action="save-admin-settings">💾 حفظ الإعدادات</button>
   </div>`;
 }
@@ -1023,7 +1029,7 @@ function developer() {
 
     <div class="form-section"><h3>🎨 هوية التطبيق</h3>
       <label class="field-label">اسم التطبيق<input id="dev_appName" value="${esc(s.appName || '')}"></label>
-      <label class="field-label">الشعار (وصف قصير)<input id="dev_appTagline" value="${esc(s.appTagline || '')}"></label>
+      <label class="field-label">وصف قصير<input id="dev_appTagline" value="${esc(s.appTagline || '')}"></label>
       <label class="field-label">رابط الشعار<input id="dev_logoUrl" value="${esc(s.logoUrl || '')}" placeholder="./assets/logo.png أو https://..."></label>
       <label class="field-label">أو ارفع صورة شعار<input type="file" id="dev_logoFile" accept="image/*"></label>
       <img src="${esc(logoUrl())}" style="max-height:60px;border-radius:12px;margin-top:6px" />
@@ -1038,24 +1044,22 @@ function developer() {
       <button class="primary-btn full" data-action="save-dev-db">💾 حفظ قاعدة البيانات</button>
       <button class="outline-btn full" data-action="test-db">🔌 اختبار الاتصال</button>
       <div class="hint">${state.dbTest || '—'}</div>
-      <p class="hint">⚠️ عند تغيير الرابط/المفتاح، سيحتاج التطبيق لإعادة تحميل.</p>
     </div>
 
     <div class="form-section"><h3>🗺️ خرائط جوجل (اختياري)</h3>
-      <label class="field-label">مفتاح Google Maps API<input id="dev_googleMapsKey" value="${esc(s.googleMapsKey || '')}" placeholder="AIza..."></label>
+      <label class="field-label">مفتاح API<input id="dev_googleMapsKey" value="${esc(s.googleMapsKey || '')}" placeholder="AIza..."></label>
       <label class="checkline"><input type="checkbox" id="dev_googleMapsEnabled" ${s.googleMapsEnabled ? 'checked' : ''}> تفعيل خرائط جوجل</label>
       <button class="primary-btn full" data-action="save-dev-maps">💾 حفظ</button>
-      <p class="hint">عند التفعيل مستقبلاً سيتم استخدام Google Maps بدلاً من OpenStreetMap (يحتاج إضافة SDK).</p>
     </div>
 
     <div class="form-section"><h3>📱 OTP (اختياري)</h3>
-      <label class="checkline"><input type="checkbox" id="dev_otpEnabled" ${s.otpEnabled ? 'checked' : ''}> تفعيل نظام OTP</label>
+      <label class="checkline"><input type="checkbox" id="dev_otpEnabled" ${s.otpEnabled ? 'checked' : ''}> تفعيل OTP</label>
       <label class="field-label">مزود OTP<select id="dev_otpProvider">
         <option value="supabase" ${s.otpProvider === 'supabase' ? 'selected' : ''}>Supabase Auth Phone</option>
         <option value="custom" ${s.otpProvider === 'custom' ? 'selected' : ''}>خادم مخصص</option>
       </select></label>
-      <label class="field-label">رابط إرسال OTP (مخصص)<input id="dev_otpWebhookSend" value="${esc(s.otpWebhookSend || '')}"></label>
-      <label class="field-label">رابط التحقق من OTP (مخصص)<input id="dev_otpWebhookVerify" value="${esc(s.otpWebhookVerify || '')}"></label>
+      <label class="field-label">رابط إرسال OTP<input id="dev_otpWebhookSend" value="${esc(s.otpWebhookSend || '')}"></label>
+      <label class="field-label">رابط التحقق من OTP<input id="dev_otpWebhookVerify" value="${esc(s.otpWebhookVerify || '')}"></label>
       <button class="primary-btn full" data-action="save-dev-otp">💾 حفظ</button>
     </div>
 
@@ -1064,7 +1068,6 @@ function developer() {
       <label class="field-label">رقم الهاتف<input id="newAdminPhone" placeholder="01xxxxxxxxx"></label>
       <label class="field-label">كلمة المرور<input id="newAdminPassword" type="password" minlength="6"></label>
       <button class="primary-btn full" data-action="create-admin">إنشاء حساب مدير</button>
-      <p class="hint">سيتم إنشاء الحساب مباشرة في Supabase (role = admin).</p>
     </div>
   </main>`;
 }
@@ -1093,20 +1096,14 @@ async function hashPassword(value) {
   return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2,'0')).join('');
 }
 async function sendRealOtp(phone) {
-  if (!state.settings.otpEnabled) {
-    // ✅ عند تعطيل OTP، نقبل التسجيل مباشرة
-    return 'OTP معطّل — التسجيل المباشر';
-  }
+  if (!state.settings.otpEnabled) return 'OTP معطّل';
   const p = normPhone(phone);
   const r = await fetch(sbUrl('/auth/v1/otp'), {
     method: 'POST', headers: sbHeaders({'Content-Type':'application/json'}),
     body: JSON.stringify({phone: p, channel: 'sms'})
   });
-  if (!r.ok) {
-    const txt = await r.text().catch(() => '');
-    throw Error('فشل إرسال OTP: HTTP ' + r.status + ' ' + txt.slice(0,160));
-  }
-  return 'تم إرسال كود OTP إلى ' + phone;
+  if (!r.ok) throw Error('فشل إرسال OTP: HTTP ' + r.status);
+  return 'تم إرسال OTP إلى ' + phone;
 }
 async function verifyRealOtp(phone, code) {
   if (!state.settings.otpEnabled) return true;
@@ -1174,6 +1171,7 @@ const nav = () => {
 
 function render() {
   document.title = appName();
+  updateFavicon();
   const pages = {auth, home, booking, orders, driver, request: requestDetails, earnings, profile, admin, developer};
   document.getElementById('app').innerHTML = `<div class="app">${state.screen === 'auth' ? '' : header()}${(pages[state.screen] || auth)()}${nav()}</div>`;
   if (state.screen === 'booking') setTimeout(initMap, 200);
@@ -1594,7 +1592,6 @@ function handle(el) {
   }
   if (a === 'admin-tab') { state.adminTab = el.dataset.tab; render(); }
 
-  // ✅ إعدادات الأدمن
   if (a === 'save-admin-settings') {
     state.settings.commission = Number(document.getElementById('commission').value || 0);
     state.settings.emergency = document.getElementById('emergency').value || '123';
@@ -1609,19 +1606,18 @@ function handle(el) {
       surgeThreshold: Number(document.getElementById('pr_surgeThreshold').value || 0),
       surgeStep: Number(document.getElementById('pr_surgeStep').value || 0)
     };
-    saveSettingsToCloud().then(() => toast('تم حفظ الإعدادات في Supabase'));
+    saveSettingsToCloud().then(() => toast('تم حفظ الإعدادات'));
   }
 
-  // ✅ تعديل الحساب الشخصي
   if (a === 'edit-profile') { state.editProfile = true; render(); }
   if (a === 'cancel-edit-profile') { state.editProfile = false; render(); }
 
-  // ✅ إعدادات المطور
   if (a === 'save-dev-app') {
     state.settings.appName = document.getElementById('dev_appName').value.trim() || 'يلا توكتوك';
     state.settings.appTagline = document.getElementById('dev_appTagline').value.trim() || 'مشوارك ونقلتك في الأقصر';
     state.settings.logoUrl = document.getElementById('dev_logoUrl').value.trim() || './assets/yalla-toktok-logo.jpg';
     saveSettingsToCloud().then(() => toast('تم حفظ هوية التطبيق'));
+    updateFavicon();
     render();
   }
   if (a === 'save-dev-db') {
@@ -1631,7 +1627,7 @@ function handle(el) {
     const newKey = document.getElementById('dev_dbKey').value.trim();
     if (newUrl) SUPABASE_URL = newUrl;
     if (newKey) SUPABASE_KEY = newKey;
-    saveSettingsToCloud().then(() => toast('تم حفظ إعدادات قاعدة البيانات — أعد التحميل لتطبيق الرابط الجديد'));
+    saveSettingsToCloud().then(() => toast('تم حفظ الإعدادات — أعد التحميل'));
   }
   if (a === 'save-dev-maps') {
     state.settings.googleMapsKey = document.getElementById('dev_googleMapsKey').value.trim();
@@ -1668,7 +1664,7 @@ function handle(el) {
         balance: 0, totalRecharged: 0, blocked: false
       };
       await sbUpsert('users', userToRow(u));
-      toast('✅ تم إنشاء حساب الأدمن — يمكنه الدخول برقمه');
+      toast('✅ تم إنشاء حساب الأدمن');
       document.getElementById('newAdminName').value = '';
       document.getElementById('newAdminPhone').value = '';
       document.getElementById('newAdminPassword').value = '';
@@ -1704,7 +1700,7 @@ document.addEventListener('submit', async e => {
       const row = rows.find(x => x.local_id);
       if (!row) { toast('رقم الهاتف غير مسجل'); return; }
       const u = rowToUser(row);
-      if (u.blocked) { toast('🚫 هذا الحساب محظور — لا يمكنك الدخول'); return; }
+      if (u.blocked) { toast('🚫 هذا الحساب محظور'); return; }
       const hash = await hashPassword(password);
       if (u.passwordHash && u.passwordHash !== hash) { toast('كلمة المرور غير صحيحة'); return; }
       state.user = u; saveSession(u);
@@ -1718,7 +1714,7 @@ document.addEventListener('submit', async e => {
       const existing = await sbGet('users', `select=*&phone=eq.${encodeURIComponent(phone)}`);
       if (existing.length) {
         const blockedRow = existing.find(x => x.blocked);
-        if (blockedRow) { toast('🚫 هذا الرقم محظور ولا يمكنه التسجيل مرة أخرى'); return; }
+        if (blockedRow) { toast('🚫 هذا الرقم محظور ولا يمكنه التسجيل'); return; }
         toast('رقم الهاتف مسجل بالفعل'); return;
       }
 
@@ -1740,7 +1736,6 @@ document.addEventListener('submit', async e => {
           render();
         } catch (err) { toast(err.message); }
       } else {
-        // ✅ التسجيل المباشر عند تعطيل OTP
         const u = {
           id: uid(), name, phone, role,
           passwordHash: await hashPassword(password),
@@ -1788,8 +1783,6 @@ document.addEventListener('submit', async e => {
     const newToktok = String(fd.get('toktokNumber') || '').trim();
 
     if (!newName || !newPhone) { toast('أدخل الاسم والهاتف'); return; }
-
-    // ✅ منع تكرار الهاتف مع مستخدم آخر
     const dup = state.users.find(u => u.phone === newPhone && u.id !== user().id);
     if (dup) { toast('رقم الهاتف مستخدم بالفعل'); return; }
 
@@ -1863,7 +1856,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'topupMethodSelect') { state.topupMethod = t.value; render(); }
   if (t.id === 'dev_logoFile' && t.files?.[0]) {
     state.settings.logoUrl = await readFileDataURL(t.files[0]);
-    saveSettingsToCloud().then(() => { toast('تم رفع الشعار'); render(); });
+    saveSettingsToCloud().then(() => { toast('تم رفع الشعار'); updateFavicon(); render(); });
   }
 });
 
@@ -1952,6 +1945,7 @@ create policy "anon_all" on public.settings for all using (true) with check (tru
   if (state.user) {
     state.screen = state.user.role === 'developer' ? 'developer' : state.user.role === 'admin' ? 'admin' : state.user.role === 'driver' ? 'driver' : 'home';
   }
+  updateFavicon();
   render();
   await syncAll(true);
   render();
