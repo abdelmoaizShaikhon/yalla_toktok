@@ -169,6 +169,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand)}
 .target-btn.active{background:var(--brand)!important;color:#fff!important;border-color:var(--brand)!important}
 .sync-badge{font-size:11px;padding:3px 8px;border-radius:999px;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0}
 .sync-badge.err{background:#fee2e2;color:#991b1b;border-color:#fecaca}
+.sync-badge.warn{background:#fff8ef;color:#92400e;border-color:#fde68a}
 </style>
 </head>
 <body>
@@ -183,8 +184,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand)}
 // =========================================================
 // SUPABASE ONLY
 // =========================================================
-const SUPABASE_URL = "https://zmminethmyaqgayaqqte.supabase.co";
-const SUPABASE_KEY = "sb_publishable_34nkKdzJYwYiIQgYlyGzVg_jDn-dWuO";
+let SUPABASE_URL = "https://zmminethmyaqgayaqqte.supabase.co";
+let SUPABASE_KEY = "sb_publishable_34nkKdzJYwYiIQgYlyGzVg_jDn-dWuO";
 
 const SERVICES = [
   {id:'goods', title:'نقل أغراض', sub:'أثاث، أجهزة، كراتين، بضائع وتوصيلات — خدمة يلا توكتوك الوحيدة', icon:'📦', color:'blue'}
@@ -192,14 +193,12 @@ const SERVICES = [
 const LEGACY_LABELS = {furniture:'نقل عفش (قديم)', cargo:'نقل بضائع (قديم)', delivery:'توصيل سريع (قديم)', workers:'عمال تحميل (قديم)'};
 const LABELS = {...Object.fromEntries(SERVICES.map(s => [s.id, s.title])), ...LEGACY_LABELS};
 const STATUS = {searching:'بانتظار العروض', accepted:'تم الاتفاق', in_progress:'جاري التنفيذ', completed:'مكتمل', cancelled:'ملغي'};
-const TABLES = ['users','requests','offers','expenses','topups','ratings','settings'];
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money = n => `${Number(n || 0).toLocaleString('ar-EG')} ج.م`;
 const uid = () => `yt-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
 
-// ✅ الجلسة فقط في sessionStorage
 const saveSession = u => { try { u ? sessionStorage.setItem('yt_session', JSON.stringify(u)) : sessionStorage.removeItem('yt_session'); } catch {} };
 const readSession = () => { try { const v = sessionStorage.getItem('yt_session'); return v ? JSON.parse(v) : null; } catch { return null; } };
 
@@ -207,12 +206,25 @@ const state = {
   screen: 'auth', service: 'goods',
   requests: [], offers: [], users: [], ratings: [], expenses: [], topups: [],
   settings: {
-    commission: 5, emergency: '123', topupFeePct: 0, mapType: 'streets',
+    appName: 'يلا توكتوك',
+    appTagline: 'مشوارك ونقلتك في الأقصر',
+    logoUrl: './assets/yalla-toktok-logo.jpg',
+    commission: 5, emergency: '123', topupFeePct: 0,
     wallets: {vodafone:'', instapay:'', orange:'', etisalat:'', bank:''},
     pricing: {
       baseFare: 20, perKm: 6, minFare: 30, porterFee: 10,
       surgeFactor: 1, surgeThreshold: 6, surgeStep: 0.1
-    }
+    },
+    // ✅ إعدادات المطور
+    dbProjectName: 'Yalla Toktok',
+    dbAccountName: 'مالك التطبيق',
+    dbStatus: 'unknown', // unknown | connected | error
+    googleMapsKey: '',
+    googleMapsEnabled: false,
+    otpEnabled: false,
+    otpProvider: 'supabase',
+    otpWebhookSend: '',
+    otpWebhookVerify: ''
   },
   topupMethod: 'vodafone', activeId: null, user: readSession(),
   authMode: 'login', authRole: 'customer',
@@ -225,7 +237,9 @@ const state = {
   liveTimer: null, tripMap: null, tripArrow: null, tripArrowIdx: 0, tripRouteCoords: [],
   suggest: {pickup: [], dropoff: []},
   syncing: false, syncError: '', lastSync: null, ready: false,
-  calcDistanceKm: 0, autoPrice: null
+  calcDistanceKm: 0, autoPrice: null,
+  editProfile: false,
+  dbStats: {users: 0, requests: 0, offers: 0, topups: 0, expenses: 0, ratings: 0, tables: 0, status: '—'}
 };
 
 // =========================================================
@@ -258,6 +272,15 @@ async function sbUpsert(table, body, conflict = 'local_id') {
     state.syncError = '';
     return await r.json().catch(() => null);
   } catch (e) { state.syncError = e.message; return null; }
+}
+
+async function sbCount(table) {
+  try {
+    const r = await fetch(sbUrl(`/rest/v1/${table}?select=local_id`), {headers: sbHeaders()});
+    if (!r.ok) return 0;
+    const j = await r.json();
+    return Array.isArray(j) ? j.length : 0;
+  } catch { return 0; }
 }
 
 // =========================================================
@@ -379,7 +402,7 @@ const ratingToRow = r => ({
 });
 
 // =========================================================
-// مزامنة Supabase فقط
+// مزامنة Supabase
 // =========================================================
 let syncTimer = null, syncing = false, pendingSync = false;
 
@@ -405,46 +428,76 @@ async function syncAll(silent = false) {
     state.expenses = eRows.filter(x => x.local_id).map(rowToExpense);
     state.ratings = raRows.filter(x => x.local_id).map(rowToRating);
 
+    state.dbStats = {
+      users: state.users.length,
+      requests: state.requests.length,
+      offers: state.offers.length,
+      topups: state.topups.length,
+      expenses: state.expenses.length,
+      ratings: state.ratings.length,
+      tables: 7,
+      status: state.syncError ? 'error' : 'connected'
+    };
+    state.settings.dbStatus = state.syncError ? 'error' : 'connected';
+
     if (state.user) {
       const fresh = state.users.find(u => u.id === state.user.id);
-      if (fresh) { state.user = fresh; saveSession(fresh); }
-      else { state.user = null; saveSession(null); }
+      if (fresh) {
+        if (fresh.blocked) {
+          state.user = null; saveSession(null);
+          toast('حسابك محظور');
+          state.screen = 'auth';
+        } else {
+          state.user = fresh; saveSession(fresh);
+        }
+      } else {
+        state.user = null; saveSession(null);
+        state.screen = 'auth';
+      }
     }
 
+    // تحميل الإعدادات من السحابة (merged)
     sRows.forEach(row => {
       if (row.key === 'app') {
         const val = row.value || {};
-        if (val.commission != null) state.settings.commission = Number(val.commission);
-        if (val.emergency) state.settings.emergency = val.emergency;
-        if (val.topupFeePct != null) state.settings.topupFeePct = Number(val.topupFeePct);
-        if (val.wallets) state.settings.wallets = {...state.settings.wallets, ...val.wallets};
-        if (val.pricing) state.settings.pricing = {...state.settings.pricing, ...val.pricing};
+        const keys = ['appName','appTagline','logoUrl','commission','emergency','topupFeePct',
+                      'wallets','pricing','dbProjectName','dbAccountName','googleMapsKey',
+                      'googleMapsEnabled','otpEnabled','otpProvider','otpWebhookSend','otpWebhookVerify'];
+        keys.forEach(k => {
+          if (val[k] != null) {
+            if (k === 'wallets' || k === 'pricing') state.settings[k] = {...state.settings[k], ...val[k]};
+            else state.settings[k] = val[k];
+          }
+        });
       }
     });
 
+    // رفع التغييرات المحلية (سيتم تخطي المحظورين)
     for (const r of state.requests) await sbUpsert('requests', reqToRow(r));
     for (const o of state.offers) await sbUpsert('offers', offerToRow(o));
     for (const u of state.users) await sbUpsert('users', userToRow(u));
 
     state.lastSync = new Date();
     state.ready = true;
-    if (!silent && !state.syncError) console.log('[sync] ok', new Date().toLocaleTimeString('ar-EG'));
   } catch (e) {
     state.syncError = e.message;
-    console.warn('syncAll error', e);
   }
   syncing = false; state.syncing = false;
   if (pendingSync) { pendingSync = false; scheduleSync(300); }
 
-  if (state.ready && ['orders','driver','request','admin','earnings'].includes(state.screen)) {
+  if (state.ready && ['orders','driver','request','admin','earnings','profile','developer'].includes(state.screen)) {
     if (!document.activeElement || !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)) {
       render();
     }
   }
 }
 
+async function saveSettingsToCloud() {
+  return await sbUpsert('settings', {key: 'app', value: state.settings}, 'key');
+}
+
 // =========================================================
-// حسابات وإحصائيات
+// حسابات
 // =========================================================
 const getBalance = id => Number(state.users.find(u => u.id === id)?.balance || 0);
 
@@ -475,7 +528,7 @@ const gmapEmbed = (lat, lon) => {
 const gmapLink = (lat, lon) => `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}`;
 
 // =========================================================
-// طرق الدفع / المحافظ
+// طرق الدفع
 // =========================================================
 const PAY_METHODS = [
   {id:'vodafone', name:'فودافون كاش', key:'vodafone', hint:'كود التحويل يظهر تلقائياً'},
@@ -498,18 +551,16 @@ const topupStatusLabel = s => s === 'pending' ? '⏳ قيد المراجعة' : 
 const driverTopups = id => state.topups.filter(x => x.driverId === id).sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
 
 // =========================================================
-// حساب السعر المقترح
+// حساب السعر
 // =========================================================
 const distKm = (a, b) => {
   const R = 6371, dLa = (b.lat - a.lat) * Math.PI / 180, dLo = (b.lon - a.lon) * Math.PI / 180;
   const x = Math.sin(dLa/2) ** 2 + Math.cos(a.lat*Math.PI/180) * Math.cos(b.lat*Math.PI/180) * Math.sin(dLo/2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(x));
 };
-
 function activeRequestsCount() {
   return state.requests.filter(r => ['searching','accepted','in_progress'].includes(r.status)).length;
 }
-
 function surgeMultiplier() {
   const p = state.settings.pricing;
   const active = activeRequestsCount();
@@ -517,7 +568,6 @@ function surgeMultiplier() {
   const extra = over * Number(p.surgeStep || 0);
   return Math.max(1, Number(p.surgeFactor || 1) + extra);
 }
-
 async function calcRouteDistanceKm(a, b) {
   if (!a || !b) return 0;
   try {
@@ -527,7 +577,6 @@ async function calcRouteDistanceKm(a, b) {
   } catch {}
   return distKm(a, b) * 1.3;
 }
-
 function computeAutoPrice(distanceKm, workers = 0) {
   const p = state.settings.pricing;
   const base = Number(p.baseFare || 0);
@@ -546,7 +595,6 @@ function computeAutoPrice(distanceKm, workers = 0) {
     total: Math.round(delivery + porter)
   };
 }
-
 async function refreshAutoPrice() {
   const info = computeAutoPrice(state.calcDistanceKm, state.workers);
   state.autoPrice = info;
@@ -587,8 +635,8 @@ const toast = m => {
 const PERMS = {
   customer: ['طلب خدمة','متابعة طلبه','تقييم السائق'],
   driver: ['استقبال الطلبات','إرسال عروض','مشاركة الموقع','طلب شحن الرصيد (بموافقة الأدمن)'],
-  admin: ['إدارة المستخدمين','توزيع الأوردرات','الحسابات المالية','حسابات السائقين','حظر الحسابات'],
-  developer: ['كل صلاحيات الأدمن','إعدادات قاعدة البيانات','إعدادات المطور']
+  admin: ['إدارة المستخدمين','توزيع الأوردرات','الحسابات المالية','حسابات السائقين','حظر الحسابات','إعدادات التطبيق والتسعير'],
+  developer: ['كل صلاحيات الأدمن','إنشاء مدير','إعدادات قاعدة البيانات والهوية','الربط والخرائط و OTP']
 };
 
 function go(s) {
@@ -624,8 +672,12 @@ const syncBadge = () => state.syncError
   : state.syncing ? `<span class="sync-badge">⏳ مزامنة…</span>`
   : `<span class="sync-badge">☁️ متصل</span>`;
 
+const logoUrl = () => state.settings.logoUrl || './assets/yalla-toktok-logo.jpg';
+const appName = () => state.settings.appName || 'يلا توكتوك';
+const appTagline = () => state.settings.appTagline || 'مشوارك ونقلتك في الأقصر';
+
 const header = () => `<header class="topbar">
-  <div class="brand"><img src="./assets/yalla-toktok-logo.jpg" alt="شعار يلا توكتوك"><div><b>يلا توكتوك</b><small>مشوارك ونقلتك في الأقصر</small></div></div>
+  <div class="brand"><img src="${esc(logoUrl())}" alt="${esc(appName())}"><div><b>${esc(appName())}</b><small>${esc(appTagline())}</small></div></div>
   <div style="display:flex;gap:6px;align-items:center">
     ${user() ? syncBadge() : ''}
     ${user() ? `<button class="avatar" data-action="go" data-screen="profile">${esc(user().name?.[0] || '👤')}</button>` : ''}
@@ -642,10 +694,10 @@ function home() {
     <h1>اطلب نقلتك<br><em>بالسعر اللي يناسبك</em></h1>
     <p>حدد الحمولة والمسار واستقبل عروض الكباتن.</p>
     <button class="hero-btn" data-action="start" data-service="goods">اطلب نقل أغراض الآن ${icon('arrow')}</button>
-  </div><div class="hero-mark"><img src="./assets/yalla-toktok-logo.jpg" alt="شعار يلا توكتوك"></div>
+  </div><div class="hero-mark"><img src="${esc(logoUrl())}" alt="${esc(appName())}"></div>
   <div class="hero-dots">● ● ●</div></section>
 
-  <div class="section-head"><div><span class="kicker">خدمة يلا توكتوك</span><h2>نقل أغراض</h2></div><span class="pill">الأقصر</span></div>
+  <div class="section-head"><div><span class="kicker">خدمة ${esc(appName())}</span><h2>نقل أغراض</h2></div><span class="pill">الأقصر</span></div>
 
   <section class="home-map-wrap">
     <div class="service-chips">
@@ -684,31 +736,21 @@ function booking() {
         <button type="button" class="outline-btn target-btn ${state.mapTarget === 'pickup' ? 'active' : ''}" data-action="map-target" data-target="pickup">📍 تحديد الاستلام</button>
         <button type="button" class="outline-btn target-btn ${state.mapTarget === 'dropoff' ? 'active' : ''}" data-action="map-target" data-target="dropoff">🏁 تحديد الوصول</button>
       </div>
-      <small class="hint">اكتب في الحقل واختر من النتائج، أو اضغط على الخريطة بعد اختيار (الاستلام / الوصول)، أو اسحب الدبوس.</small>
-      <label class="field-label">مكان الاستلام<input name="pickup" id="pickup" required autocomplete="off" placeholder="🔎 ابحث: اسم المكان أو الشارع أو المنطقة"></label>
+      <label class="field-label">مكان الاستلام<input name="pickup" id="pickup" required autocomplete="off" placeholder="🔎 ابحث"></label>
       <div class="suggest" id="suggest-pickup"></div>
-      <button type="button" class="outline-btn" data-action="locate" data-target="pickup">📍 استخدم موقعي الحالي كمكان استلام</button>
-      <label class="field-label">مكان التوصيل<input name="dropoff" id="dropoff" required autocomplete="off" placeholder="🔎 ابحث: اسم المكان أو الشارع أو المنطقة"></label>
+      <button type="button" class="outline-btn" data-action="locate" data-target="pickup">📍 موقعي الحالي</button>
+      <label class="field-label">مكان التوصيل<input name="dropoff" id="dropoff" required autocomplete="off" placeholder="🔎 ابحث"></label>
       <div class="suggest" id="suggest-dropoff"></div>
-      <button type="button" class="outline-btn" data-action="locate" data-target="dropoff">📍 استخدم موقعي الحالي كمكان توصيل</button>
-      <div id="routeInfo" class="route-info"></div>
-      <div id="routeChoices"></div>
-      <div id="nearestBox"></div>
+      <button type="button" class="outline-btn" data-action="locate" data-target="dropoff">📍 موقعي الحالي</button>
     </div>
 
     <div class="form-section"><h3>🛺 مواصفات التوكتوك</h3>
       <label class="field-label">نوع التوكتوك<select name="toktokType" required><option value="">اختر النوع</option><option>توكتوك مكشوف</option><option>توكتوك صندوق</option></select></label>
       <label class="field-label">هل السائق لديه عمال تحميل؟<select name="driverLoaders"><option value="no">لا</option><option value="yes">نعم</option></select></label>
-      <div class="workers-box"><div><b>عدد عمال التحميل المطلوبين</b><small>حدد العدد المطلوب للمساعدة.</small></div>
+      <div class="workers-box"><div><b>عدد عمال التحميل المطلوبين</b><small>حدد العدد المطلوب.</small></div>
         <div class="stepper"><button type="button" data-action="workers" data-delta="-1">−</button><b id="workersCount">${state.workers}</b><button type="button" data-action="workers" data-delta="1">+</button></div>
       </div>
-      <label class="field-label">وصف الحمولة<textarea name="details" rows="3" placeholder="نوع البضاعة، الحجم، الأدوار، ملاحظات…"></textarea></label>
-      <div class="equipment-note"><b>تجهيزات حماية البضاعة</b><p>يلزم السائق بإحضار حبل أو وسيلة ربط، وكراتين أو بطانية لحماية الحمولة.</p></div>
-    </div>
-
-    <div class="form-section"><h3>📸 صور التوصيلة</h3>
-      <label class="field-label">صورة الحمولة قبل الاستلام<input type="file" id="beforePhoto" accept="image/*" capture="environment"></label>
-      <label class="field-label">صورة إثبات التسليم بعد التوصيل<input type="file" id="afterPhoto" accept="image/*" capture="environment"></label>
+      <label class="field-label">وصف الحمولة<textarea name="details" rows="3"></textarea></label>
     </div>
 
     <div class="form-section price-section"><h3>💰 السعر المقترح للرحلة</h3>
@@ -716,7 +758,6 @@ function booking() {
       <label class="field-label">أجرة التوصيل<input name="deliveryPrice" type="number" min="0" required placeholder="تلقائي"></label>
       <label class="field-label">أجرة المشال / التحميل<input name="porterPrice" type="number" min="0" value="0"></label>
       <div class="price-input"><input name="price" id="totalPrice" type="number" min="1" required placeholder="الإجمالي المقترح"><span>جنيه مصري</span></div>
-      <div class="price-warning">السعر يُحسب تلقائياً من أقرب توصيلة + زيادة الطلبات النشطة (Surge). يمكنك التعديل يدوياً قبل التأكيد.</div>
     </div>
 
     <button class="primary-btn full submit-btn">تأكيد الطلب واستقبال العروض ${icon('arrow')}</button>
@@ -734,7 +775,7 @@ const requestCard = r => `<button class="request-card" data-action="open-request
 function orders() {
   const list = state.requests.filter(r => r.customerId === user()?.id);
   return `<main class="page">
-    <div class="page-title"><span class="kicker">متابعة الطلبات</span><h1>طلباتي</h1><p class="hint">${state.ready ? '☁️ الطلبات محفوظة في Supabase' : '⏳ جارٍ تحميل الطلبات…'}</p></div>
+    <div class="page-title"><span class="kicker">متابعة الطلبات</span><h1>طلباتي</h1><p class="hint">${state.ready ? '☁️ الطلبات محفوظة في Supabase' : '⏳ جارٍ التحميل…'}</p></div>
     ${list.length ? list.map(requestCard).join('') : empty('🧾','لا توجد طلبات','ابدأ بطلب خدمة نقل أو توصيل.','home')}
   </main>`;
 }
@@ -748,54 +789,33 @@ function driver() {
     return `<main class="page">
       <div class="page-title"><span class="kicker">منطقة السائق</span><h1>حسابك قيد المراجعة</h1></div>
       <div class="form-section"><h3>⏳ حسابك قيد المراجعة</h3>
-      <p class="hint">لن تتمكن من استقبال الطلبات إلا بعد موافقة الأدمن على مستنداتك. سيتم تفعيل حسابك تلقائياً.</p>
+      <p class="hint">لن تتمكن من استقبال الطلبات إلا بعد موافقة الأدمن على مستنداتك.</p>
       <button class="outline-btn full" data-action="refresh">🔄 تحديث الحالة</button></div>
     </main>`;
   }
 
   return `<main class="page">
-    <div class="page-title"><span class="kicker">منطقة السائق</span><h1>الطلبات المتاحة</h1><p>اقبل الطلبات المناسبة وأرسل عرضك.</p>
-    <div class="driver-rating-card"><b>⭐ تقييمي</b> ${ratingBadge(user()?.id)}<small>تقييمك يظهر للعملاء وللأدمن.</small></div>
-    </div>
-
-    <div class="form-section"><h3>🗺 خريطة رحلتي — امشي مع السهم</h3>
-      <div id="driverTripMap" class="map-box" style="min-height:300px"><small class="hint">لما تقبل طلب ويبدأ، افتح صفحة الطلب وهتلاقي خريطة الرحلة بسهم بيمشي على خط السير.</small></div>
-      <div class="row-actions"><button type="button" class="primary-btn" data-action="start-live-driver">▶ تشغيل تتبعي الحي</button></div>
+    <div class="page-title"><span class="kicker">منطقة السائق</span><h1>الطلبات المتاحة</h1>
+    <div class="driver-rating-card"><b>⭐ تقييمي</b> ${ratingBadge(user()?.id)}</div>
     </div>
 
     <div class="topup-card"><h3>💰 طلب شحن رصيد</h3>
-      <p class="hint">اكتب المبلغ، اختر طريقة الدفع، حوّل على الرقم المسجل، ثم دوس «تم تحويل المبلغ».</p>
       <form id="topupForm">
-        <label class="field-label">المبلغ المراد شحنه (جنيه)<input name="amount" id="topupAmount" type="number" min="1" required placeholder="مثلاً 200"></label>
+        <label class="field-label">المبلغ (جنيه)<input name="amount" id="topupAmount" type="number" min="1" required></label>
         <label class="field-label">طريقة الدفع<select name="method" id="topupMethodSelect">${PAY_METHODS.map(m => `<option value="${m.id}" ${state.topupMethod === m.id ? 'selected' : ''}>${m.name}</option>`).join('')}</select></label>
-        <div class="topup-target" id="topupTargetBox"><b>حوّل على:</b> <span id="topupTargetNum">${esc(walletFor(state.topupMethod)) || '— لم يسجل الأدمن رقماً بعد —'}</span>
-          <small id="topupTargetHint">${PAY_METHODS.find(m => m.id === state.topupMethod)?.hint || ''}</small>
-          <div id="topupUSSDBox" style="display:${state.topupMethod === 'vodafone' ? 'block' : 'none'}">
-            <div class="ussd-box"><small>كود تحويل فودافون كاش:</small>
-              <strong id="topupUSSDCode">—</strong>
-              <div class="row-actions">
-                <button type="button" class="outline-btn" data-action="copy-ussd">📋 نسخ الكود</button>
-                <a class="primary-btn" id="topupUSSDCall" href="#">📞 اتصل بالكود</a>
-              </div>
-            </div>
-          </div>
-        </div>
-        <label class="checkline"><input name="transferred" type="checkbox" required> أؤكد أنني تم تحويل المبلغ للحساب</label>
-        <button class="primary-btn full">تم تحويل المبلغ — إرسال الطلب للأدمن</button>
+        <div class="topup-target"><b>حوّل على:</b> <span>${esc(walletFor(state.topupMethod)) || '— لم يسجل الأدمن رقماً —'}</span></div>
+        <label class="checkline"><input name="transferred" type="checkbox" required> أؤكد التحويل</label>
+        <button class="primary-btn full">إرسال الطلب للأدمن</button>
       </form>
-      ${driverTopups(user()?.id).length ? `<h4>طلبات الشحن بتاعتي</h4>${driverTopups(user()?.id).map(x => `<div class="topup-row"><div><b>${money(x.amount)}</b> · ${PAY_METHODS.find(m => m.id === x.method)?.name || x.method} · ${topupStatusLabel(x.status)}</div><small>العمولة: ${money(x.fee || 0)} · الصافي: ${x.status === 'approved' ? money(x.net) : '—'}</small></div>`).join('')}` : ''}
     </div>
-
-    <div class="driver-banner">🛺 <div><b>متطلبات النقل</b><small>حبل/وسيلة ربط + كراتين أو بطانية لحماية الحمولة.</small></div></div>
 
     <h3>رحلاتي الحالية والسابقة</h3>
     ${mine.map(r => `<div class="driver-request">
       <b>${STATUS[r.status] || r.status}</b>
       <p>${esc(r.pickup)} ← ${esc(r.dropoff)}</p>
       <p>الإجمالي: ${money(r.acceptedPrice || r.price)}</p>
-      ${r.status === 'accepted' ? `<button class="primary-btn full" data-action="driver-start" data-id="${r.id}">بدء الرحلة</button><button class="outline-btn full" data-action="share-location" data-id="${r.id}">📍 مشاركة موقعي</button>` : ''}
-      ${r.status === 'in_progress' ? `<button class="outline-btn full" data-action="share-location" data-id="${r.id}">📍 تحديث موقعي</button><label class="field-label">صورة إثبات التوصيل<input type="file" accept="image/*" capture="environment" data-delivery-proof="${r.id}"></label><button class="primary-btn full" data-action="driver-complete" data-id="${r.id}">إنهاء الرحلة وإرسال إثبات التسليم</button>` : ''}
-      ${r.status === 'completed' ? `<label class="field-label">تقييم العميل<select id="driverRate-${r.id}"><option value="5">5 نجوم</option><option value="4">4 نجوم</option><option value="3">3 نجوم</option><option value="2">نجمتان</option><option value="1">نجمة</option></select></label><button class="outline-btn full" data-action="rate-customer" data-id="${r.id}">تقييم العميل</button>` : ''}
+      ${r.status === 'accepted' ? `<button class="primary-btn full" data-action="driver-start" data-id="${r.id}">بدء الرحلة</button>` : ''}
+      ${r.status === 'in_progress' ? `<label class="field-label">صورة إثبات<input type="file" accept="image/*" capture="environment" data-delivery-proof="${r.id}"></label><button class="primary-btn full" data-action="driver-complete" data-id="${r.id}">إنهاء الرحلة</button>` : ''}
     </div>`).join('') || '<p class="hint">لا توجد رحلات مسندة إليك.</p>'}
 
     <h3>طلبات جديدة</h3>
@@ -803,12 +823,11 @@ function driver() {
       <div class="request-card-top"><span class="status">طلب جديد</span><b>${money(r.price)}</b></div>
       <h3>${LABELS[r.service]}</h3>
       <p>📍 ${esc(r.pickup)} ← ${esc(r.dropoff)}</p>
-      <p>نوع التوكتوك: ${esc(r.toktokType || 'غير محدد')} · عمال مطلوبون: ${r.workers || 0}</p>
       <p>التوصيل: ${money(r.deliveryPrice)} · المشال: ${money(r.porterPrice)}</p>
       ${state.offers.some(o => o.requestId === r.id && o.driverId === user()?.id)
-        ? `<div class="warn-box">✅ تم إرسال عرضك — بانتظار قبول العميل.</div>`
-        : `<form class="driver-offer-form" data-id="${esc(r.id)}"><label>سعر عرضك<input name="price" type="number" min="1" required value="${r.price}"></label><label>رسالة للعميل<input name="note" placeholder="متاح الآن"></label><label class="checkline"><input name="hasRope" type="checkbox"> أؤكد وجود حبل/وسيلة ربط</label><label class="checkline"><input name="hasCover" type="checkbox"> أؤكد وجود كراتين أو بطانية</label><button class="primary-btn full">إرسال العرض</button></form>`}
-    </div>`).join('') || '<div class="empty">لا توجد طلبات جديدة حالياً</div>'}
+        ? `<div class="warn-box">✅ تم إرسال عرضك.</div>`
+        : `<form class="driver-offer-form" data-id="${esc(r.id)}"><label>سعر عرضك<input name="price" type="number" min="1" required value="${r.price}"></label><label>رسالة<input name="note" placeholder="متاح الآن"></label><button class="primary-btn full">إرسال العرض</button></form>`}
+    </div>`).join('') || '<div class="empty">لا توجد طلبات جديدة</div>'}
   </main>`;
 }
 
@@ -822,60 +841,52 @@ function requestDetails() {
     <div class="detail-card">
       <b>📍 ${esc(r.pickup)}</b>
       <p>🏁 ${esc(r.dropoff)}</p>
-      <p>نوع التوكتوك: ${esc(r.toktokType || 'غير محدد')}</p>
       <p>التوصيل ${money(r.deliveryPrice)} + المشال ${money(r.porterPrice)} = <b>${money(r.price)}</b></p>
-      <p>${esc(r.details || '')}</p>
-      ${r.afterPhoto ? `<img class="proof-photo" src="${r.afterPhoto}" alt="صورة التسليم">` : ''}
       ${r.status === 'accepted' ? '<button class="primary-btn full" data-action="status" data-status="in_progress">بدء التنفيذ</button>' : ''}
       ${r.status === 'in_progress' ? '<button class="primary-btn full" data-action="status" data-status="completed">إنهاء الرحلة</button>' : ''}
-      ${r.status === 'completed' ? `<div class="form-section"><h3>تقييم السائق</h3><select id="ratingScore"><option value="5">5 نجوم</option><option value="4">4 نجوم</option><option value="3">3 نجوم</option><option value="2">نجمتان</option><option value="1">نجمة</option></select><input id="ratingNote" placeholder="تعليق اختياري"><button class="primary-btn full" data-action="rate">إرسال التقييم</button></div>` : ''}
+      ${r.status === 'completed' ? `<div class="form-section"><h3>تقييم السائق</h3><select id="ratingScore"><option value="5">5 نجوم</option><option value="4">4</option><option value="3">3</option><option value="2">2</option><option value="1">1</option></select><input id="ratingNote" placeholder="تعليق"><button class="primary-btn full" data-action="rate">إرسال التقييم</button></div>` : ''}
     </div>
     ${(r.status === 'accepted' || r.status === 'in_progress') ? `
-      <div class="form-section"><h3>🗺 تتبع الشحنة لحظياً</h3>
-        <div id="tripMap" class="map-box" style="min-height:340px"><div class="map-placeholder">جارٍ تجهيز خريطة الرحلة…</div></div>
-        <div class="row-actions">
-          <button type="button" class="primary-btn" data-action="start-live" data-id="${r.id}">▶ بدء التتبع الحي</button>
-        </div>
-      </div>` : ''}
-    ${r.driverLocation ? `
-      <div class="driver-location-card"><b>📍 موقع السائق الآن</b>
-        <p>مشاركة حية من السائق</p>
-        <a class="primary-btn" target="_blank" href="https://www.openstreetmap.org/?mlat=${r.driverLocation.lat}&mlon=${r.driverLocation.lon}">فتح موقع السائق على الخريطة</a>
-        <small class="hint">آخر تحديث: ${new Date(r.driverLocation.updatedAt).toLocaleString('ar-EG')}</small>
+      <div class="form-section"><h3>🗺 تتبع الشحنة</h3>
+        <div id="tripMap" class="map-box" style="min-height:340px"><div class="map-placeholder">جارٍ التجهيز…</div></div>
+        <button type="button" class="primary-btn full" data-action="start-live" data-id="${r.id}">▶ بدء التتبع الحي</button>
       </div>` : ''}
     <h2>عروض السائقين (${offers.length})</h2>
     ${offers.map(o => `<div class="offer-card">
       <div class="offer-info"><b>${esc(o.driverName)}</b> ${ratingBadge(o.driverId)}<small>${esc(o.note || '')}</small></div>
-      <div class="offer-price"><b>${money(o.price)}</b>${r.status === 'searching' ? `<button data-action="accept" data-offer="${o.id}">قبول العرض</button>` : ''}</div>
-    </div>`).join('') || '<p class="hint">لا توجد عروض بعد من السائقين.</p>'}
+      <div class="offer-price"><b>${money(o.price)}</b>${r.status === 'searching' ? `<button data-action="accept" data-offer="${o.id}">قبول</button>` : ''}</div>
+    </div>`).join('') || '<p class="hint">لا توجد عروض بعد.</p>'}
   </main>`;
 }
 
-function earnings() {
-  const me = user()?.id;
-  const all = state.requests.filter(r => r.driverId === me && ['accepted','in_progress','completed'].includes(r.status));
-  const done = all.filter(r => r.status === 'completed');
-  const fee = Number(state.settings.commission || 0);
-  const sum = x => x.reduce((s,r) => s + Number(r.acceptedPrice || r.price || 0), 0);
-  const g = arr => { const gr = sum(arr); return {gross: gr, comm: gr * fee / 100, net: gr - gr * fee / 100}; };
-  const a = g(done);
-  return `<main class="page">
-    <div class="page-title"><span class="kicker">حسابات السائق</span><h1>أرباحي</h1></div>
-    <div class="driver-rating-card"><b>💰 رصيدي الحالي: ${money(getBalance(me))}</b></div>
-    <div class="driver-rating-card"><b>⭐ تقييمي</b> ${ratingBadge(me)}<small>رحلات مكتملة: ${done.length}</small></div>
-    <div class="earnings-card"><small>صافي أرباحي</small><strong>${money(a.net)}</strong><p>إجمالي ${money(a.gross)} · عمولة التطبيق ${fee}% (${money(a.comm)})</p></div>
-    <h3>الرحلات الجارية والمقبولة</h3>
-    ${all.filter(r => r.status !== 'completed').map(r => `<div class="request-card">${esc(r.pickup)} ← ${esc(r.dropoff)} <b>${money(r.acceptedPrice || r.price)}</b><small> · ${STATUS[r.status]}</small></div>`).join('') || '<p class="hint">لا توجد رحلات جارية.</p>'}
-    <h3>كل الرحلات المكتملة</h3>
-    ${done.map(r => `<div class="request-card">${esc(r.pickup)} ← ${esc(r.dropoff)} <b>${money(r.acceptedPrice || r.price)}</b><small> · ${new Date(r.createdAt).toLocaleDateString('ar-EG')}</small></div>`).join('') || '<p class="hint">لا توجد أرباح مسجلة بعد.</p>'}
-  </main>`;
-}
-
+// =========================================================
+// صفحة الحساب مع تعديل البيانات
+// =========================================================
 function profile() {
+  const u = user();
   return `<main class="page">
     <div class="page-title"><h1>حسابي</h1></div>
-    <div class="profile-card"><div class="profile-avatar">👤</div><div><b>${esc(user()?.name)}</b><small>${esc(user()?.phone)} · ${esc(user()?.role)}</small>${user()?.role === 'driver' ? ratingBadge(user()?.id) : ''}</div></div>
-    <button class="outline-btn full" data-action="go" data-screen="${user()?.role === 'driver' ? 'earnings' : 'orders'}">${user()?.role === 'driver' ? 'أرباحي' : 'طلباتي'}</button>
+    <div class="profile-card">
+      <div class="profile-avatar">👤</div>
+      <div><b>${esc(u?.name)}</b><small>${esc(u?.phone)} · ${esc(u?.role)}</small>${u?.role === 'driver' ? ratingBadge(u?.id) : ''}</div>
+    </div>
+
+    ${state.editProfile ? `
+      <form id="editProfileForm" class="form-section">
+        <h3>✏️ تعديل بياناتي</h3>
+        <label class="field-label">الاسم<input name="name" required value="${esc(u?.name || '')}"></label>
+        <label class="field-label">رقم الهاتف<input name="phone" required value="${esc(u?.phone || '')}"></label>
+        <label class="field-label">كلمة مرور جديدة (اتركها فارغة لو لا تريد التغيير)<input name="password" type="password" minlength="6" placeholder="••••••"></label>
+        ${u?.role === 'driver' ? `<label class="field-label">رقم التوكتوك<input name="toktokNumber" value="${esc(u?.toktokNumber || '')}"></label>` : ''}
+        <div class="row-actions">
+          <button class="primary-btn" type="submit">💾 حفظ</button>
+          <button class="outline-btn" type="button" data-action="cancel-edit-profile">إلغاء</button>
+        </div>
+        <small class="hint">🔒 التعديل يخص حسابك فقط ولا يؤثر على الآخرين.</small>
+      </form>` : `
+      <button class="outline-btn full" data-action="edit-profile">✏️ تعديل بياناتي</button>`}
+
+    <button class="outline-btn full" data-action="go" data-screen="${u?.role === 'driver' ? 'earnings' : 'orders'}">${u?.role === 'driver' ? 'أرباحي' : 'طلباتي'}</button>
     ${isAdmin() ? '<button class="outline-btn full" data-action="go" data-screen="admin">لوحة الإدارة</button>' : ''}
     ${isDev() ? '<button class="outline-btn full" data-action="go" data-screen="developer">لوحة المطور</button>' : ''}
     <button class="danger-btn full" data-action="logout">تسجيل الخروج</button>
@@ -891,51 +902,67 @@ function financeSummary() {
   const fee = Number(state.settings.commission || 0);
   const comm = gross * fee / 100;
   const approvedTopups = state.topups.filter(x => x.status === 'approved');
-  const topupGross = approvedTopups.reduce((s,x) => s + Number(x.amount || 0), 0);
   const topupFees = approvedTopups.reduce((s,x) => s + Number(x.fee || 0), 0);
   const expenses = state.expenses.reduce((s,e) => s + Number(e.amount || 0), 0);
-  return {gross, comm, topupGross, topupFees, expenses, incoming: comm + topupFees, net: (comm + topupFees) - expenses};
+  return {gross, comm, topupFees, expenses, incoming: comm + topupFees, net: (comm + topupFees) - expenses};
 }
+
 function adminFinancesHTML() {
   const f = financeSummary();
   return `<div class="form-section"><h3>💰 الحسابات المالية</h3>
   <div class="admin-stats">
-    <div><b>${money(f.incoming)}</b><small>إجمالي الداخل</small></div>
+    <div><b>${money(f.incoming)}</b><small>الداخل</small></div>
     <div><b>${money(f.comm)}</b><small>عمولة الرحلات</small></div>
     <div><b>${money(f.topupFees)}</b><small>عمولة الشحن</small></div>
     <div><b>${money(f.expenses)}</b><small>مصروفات</small></div>
     <div><b>${money(f.net)}</b><small>الصافي</small></div>
   </div>
-  <form id="expenseForm" class="row-actions"><input name="title" placeholder="وصف المصروف" required><input name="amount" type="number" min="1" placeholder="المبلغ" required><button class="primary-btn">إضافة مصروف</button></form>
+  <form id="expenseForm" class="row-actions"><input name="title" placeholder="وصف" required><input name="amount" type="number" min="1" required><button class="primary-btn">إضافة مصروف</button></form>
   ${state.expenses.map(e => `<p>🧾 ${esc(e.title)} — ${money(e.amount)}</p>`).join('') || '<p class="hint">لا توجد مصروفات</p>'}
   </div>`;
 }
+
 function adminOrdersHTML() {
   const drivers = state.users.filter(u => u.role === 'driver');
   return `<div class="form-section"><h3>📦 جميع الطلبات — توزيع يدوي</h3>
   ${state.requests.map(r => `<div class="admin-user-row">
-    <div><b>${LABELS[r.service] || r.service}</b><br>
-    <small>${esc(r.pickup)} ← ${esc(r.dropoff)} · ${STATUS[r.status] || r.status} · ${money(r.acceptedPrice || r.price)} · السائق: ${esc(r.acceptedDriver || '—')}</small></div>
+    <div><b>${LABELS[r.service] || r.service}</b><br><small>${esc(r.pickup)} ← ${esc(r.dropoff)} · ${STATUS[r.status]} · ${money(r.acceptedPrice || r.price)} · السائق: ${esc(r.acceptedDriver || '—')}</small></div>
     <div class="row-actions">
-      <select id="assign-${r.id}">${drivers.map(d => `<option value="${d.id}" ${r.driverId === d.id ? 'selected' : ''}>${esc(d.name)} — ${money(Number(d.balance || 0))}</option>`).join('')}</select>
+      <select id="assign-${r.id}">${drivers.map(d => `<option value="${d.id}" ${r.driverId === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
       <button class="primary-btn" data-action="admin-assign" data-id="${r.id}">توزيع</button>
-      <button class="outline-btn" data-action="open-request" data-id="${r.id}">فتح</button>
     </div>
   </div>`).join('') || '<p class="hint">لا توجد طلبات</p>'}
   </div>`;
 }
+
 function adminTopupsHTML() {
   const pending = state.topups.filter(x => x.status === 'pending');
-  const done = state.topups.filter(x => x.status !== 'pending');
   return `<div class="form-section"><h3>💰 طلبات الشحن (${pending.length})</h3>
     ${pending.map(x => { const c = topupCalc(x.amount); return `<div class="topup-row">
       <div><b>${esc(x.driverName)}</b> · ${money(x.amount)} · ${PAY_METHODS.find(m => m.id === x.method)?.name || x.method}</div>
-      <small>حوّل على: ${esc(x.targetNumber || '—')}</small>
       <p>العمولة: <b>${money(c.fee)}</b> · الصافي للسائق: <b>${money(c.net)}</b></p>
       <div class="row-actions"><button class="primary-btn" data-action="topup-approve" data-id="${x.id}">✅ موافقة</button><button class="outline-btn" data-action="topup-reject" data-id="${x.id}">❌ رفض</button></div>
     </div>`; }).join('') || '<p class="hint">لا توجد طلبات معلّقة.</p>'}
-    <h4>طلبات سابقة</h4>
-    ${done.map(x => `<div class="topup-row"><b>${esc(x.driverName)}</b> · ${money(x.amount)} · ${topupStatusLabel(x.status)}</div>`).join('') || '<p class="hint">لا يوجد</p>'}
+  </div>`;
+}
+
+// ✅ إعدادات الأدمن — التسعير + المحافظ + العمولة + الطوارئ
+function adminSettingsHTML() {
+  const p = state.settings.pricing;
+  return `<div class="form-section"><h3>⚙️ إعدادات التطبيق والتسعير</h3>
+    <label class="field-label">عمولة التطبيق %<input id="commission" type="number" min="0" max="50" value="${Number(state.settings.commission || 0)}"></label>
+    <label class="field-label">رقم الطوارئ<input id="emergency" value="${esc(state.settings.emergency || '123')}"></label>
+    <label class="field-label">نسبة الشحن %<input id="topupFeePct" type="number" min="0" max="50" step="0.5" value="${topupFeePct()}"></label>
+    ${PAY_METHODS.map(m => `<label class="field-label">${m.name}<input id="wallet_${m.key}" value="${esc(state.settings.wallets[m.key] || '')}"></label>`).join('')}
+    <h4>💰 التسعير التلقائي</h4>
+    <label class="field-label">أجرة أساسية<input id="pr_baseFare" type="number" min="0" value="${p.baseFare}"></label>
+    <label class="field-label">سعر الكيلو<input id="pr_perKm" type="number" min="0" step="0.5" value="${p.perKm}"></label>
+    <label class="field-label">أقل أجرة<input id="pr_minFare" type="number" min="0" value="${p.minFare}"></label>
+    <label class="field-label">أجرة المشال لكل عامل<input id="pr_porterFee" type="number" min="0" value="${p.porterFee}"></label>
+    <label class="field-label">معامل زيادة وقت الذروة (Surge)<input id="pr_surgeFactor" type="number" min="1" step="0.05" value="${p.surgeFactor}"></label>
+    <label class="field-label">حد الطلبات لبداية الزيادة<input id="pr_surgeThreshold" type="number" min="0" value="${p.surgeThreshold}"></label>
+    <label class="field-label">الزيادة لكل طلب فوق الحد<input id="pr_surgeStep" type="number" min="0" step="0.01" value="${p.surgeStep}"></label>
+    <button class="primary-btn full" data-action="save-admin-settings">💾 حفظ الإعدادات</button>
   </div>`;
 }
 
@@ -956,16 +983,18 @@ function admin() {
       <button class="${state.adminTab === 'drivers' ? 'active' : ''}" data-action="admin-tab" data-tab="drivers">🛺 السائقون</button>
       <button class="${state.adminTab === 'orders' ? 'active' : ''}" data-action="admin-tab" data-tab="orders">📦 الطلبات</button>
       <button class="${state.adminTab === 'topups' ? 'active' : ''}" data-action="admin-tab" data-tab="topups">💰 الشحن ${state.topups.filter(x => x.status === 'pending').length ? '(' + state.topups.filter(x => x.status === 'pending').length + ')' : ''}</button>
+      <button class="${state.adminTab === 'settings' ? 'active' : ''}" data-action="admin-tab" data-tab="settings">⚙️ الإعدادات</button>
     </div>
-    <div class="settings-list"><button data-action="go" data-screen="developer">⚙️ إعدادات المطور</button></div>
+    ${isDev() ? '<div class="settings-list"><button data-action="go" data-screen="developer">🔧 لوحة المطور</button></div>' : ''}
     <div id="adminContent">
       ${state.adminTab === 'users' ? `<div class="form-section"><h3>⏳ سائقون قيد المراجعة</h3>
         ${state.users.filter(u => u.role === 'driver' && u.driverStatus !== 'approved').map(u => `<div class="admin-user-row"><div><b>${esc(u.name)}</b><br><small>${esc(u.phone)} · ${driverStatusLabel(u)}</small></div><div class="row-actions"><button class="primary-btn" data-action="driver-approve" data-id="${u.id}">✅ موافقة</button><button class="outline-btn" data-action="driver-reject" data-id="${u.id}">❌ رفض</button></div></div>`).join('') || '<p class="hint">لا يوجد</p>'}
       </div>
       <div class="form-section"><h3>المستخدمون</h3>
-        ${state.users.map(u => `<div class="admin-user-row"><div><b>${esc(u.name)}</b><br><small>${esc(u.phone)} · ${esc(u.role)} ${u.blocked ? '(محظور)' : ''}</small></div><div class="row-actions"><button class="outline-btn" data-action="admin-toggle-user" data-id="${u.id}">${u.blocked ? 'رفع الحظر' : 'حظر'}</button></div></div>`).join('') || '<p class="hint">لا يوجد</p>'}
+        ${state.users.map(u => `<div class="admin-user-row"><div><b>${esc(u.name)}</b><br><small>${esc(u.phone)} · ${esc(u.role)} ${u.blocked ? '⛔ محظور' : ''}</small></div><div class="row-actions"><button class="outline-btn" data-action="admin-toggle-user" data-id="${u.id}">${u.blocked ? 'رفع الحظر' : '🚫 حظر'}</button></div></div>`).join('') || '<p class="hint">لا يوجد</p>'}
       </div>` : state.adminTab === 'finance' ? adminFinancesHTML()
       : state.adminTab === 'topups' ? adminTopupsHTML()
+      : state.adminTab === 'settings' ? adminSettingsHTML()
       : state.adminTab === 'drivers' ? `<div class="form-section"><h3>حسابات السائقين</h3>
         ${state.users.filter(u => u.role === 'driver').map(u => { const s = driverStats(u.id); return `<div class="admin-user-row"><div><b>${esc(u.name)}</b><br><small>${driverStatusLabel(u)} · 💰 ${money(getBalance(u.id))} · رحلات: ${s.total}</small></div></div>`; }).join('') || '<p class="hint">لا يوجد</p>'}
       </div>` : adminOrdersHTML()}
@@ -973,29 +1002,70 @@ function admin() {
   </main>`;
 }
 
+// =========================================================
+// لوحة المطور
+// =========================================================
 function developer() {
   if (!isDev()) return '<main class="page">غير مصرح</main>';
-  const p = state.settings.pricing;
+  const s = state.settings;
+  const stats = state.dbStats;
   return `<main class="page">
     <div class="page-title"><span class="kicker">Developer Console</span><h1>لوحة المطور</h1></div>
-    <div class="form-section"><h3>⚙️ إعدادات التطبيق (تُحفظ في Supabase → settings)</h3>
-      <label class="field-label">عمولة التطبيق %<input id="commission" type="number" min="0" max="50" value="${Number(state.settings.commission || 0)}"></label>
-      <label class="field-label">رقم الطوارئ<input id="emergency" value="${esc(state.settings.emergency || '123')}"></label>
-      <label class="field-label">نسبة التطبيق على الشحن %<input id="topupFeePct" type="number" min="0" max="50" step="0.5" value="${topupFeePct()}"></label>
-      ${PAY_METHODS.map(m => `<label class="field-label">${m.name}<input id="wallet_${m.key}" value="${esc(state.settings.wallets[m.key] || '')}"></label>`).join('')}
+
+    <div class="dev-grid">
+      <div><b>حالة القاعدة</b><strong>${stats.status === 'connected' ? '✅ متصل' : stats.status === 'error' ? '⚠️ خطأ' : '—'}</strong></div>
+      <div><b>آخر مزامنة</b><strong>${state.lastSync ? state.lastSync.toLocaleTimeString('ar-EG') : '—'}</strong></div>
+      <div><b>المستخدمون</b><strong>${stats.users}</strong></div>
+      <div><b>الطلبات</b><strong>${stats.requests}</strong></div>
+      <div><b>العروض</b><strong>${stats.offers}</strong></div>
+      <div><b>الشحن</b><strong>${stats.topups}</strong></div>
     </div>
-    <div class="form-section"><h3>💰 إعدادات التسعير التلقائي</h3>
-      <label class="field-label">أجرة أساسية (Base Fare)<input id="pr_baseFare" type="number" min="0" value="${p.baseFare}"></label>
-      <label class="field-label">سعر الكيلو (Per KM)<input id="pr_perKm" type="number" min="0" step="0.5" value="${p.perKm}"></label>
-      <label class="field-label">أقل أجرة (Min Fare)<input id="pr_minFare" type="number" min="0" value="${p.minFare}"></label>
-      <label class="field-label">أجرة المشال لكل عامل<input id="pr_porterFee" type="number" min="0" value="${p.porterFee}"></label>
-      <label class="field-label">معامل زيادة وقت الذروة (Surge)<input id="pr_surgeFactor" type="number" min="1" step="0.05" value="${p.surgeFactor}"></label>
-      <label class="field-label">حد الطلبات النشطة لبداية الزيادة<input id="pr_surgeThreshold" type="number" min="0" value="${p.surgeThreshold}"></label>
-      <label class="field-label">الزيادة لكل طلب فوق الحد<input id="pr_surgeStep" type="number" min="0" step="0.01" value="${p.surgeStep}"></label>
+
+    <div class="form-section"><h3>🎨 هوية التطبيق</h3>
+      <label class="field-label">اسم التطبيق<input id="dev_appName" value="${esc(s.appName || '')}"></label>
+      <label class="field-label">الشعار (وصف قصير)<input id="dev_appTagline" value="${esc(s.appTagline || '')}"></label>
+      <label class="field-label">رابط الشعار<input id="dev_logoUrl" value="${esc(s.logoUrl || '')}" placeholder="./assets/logo.png أو https://..."></label>
+      <label class="field-label">أو ارفع صورة شعار<input type="file" id="dev_logoFile" accept="image/*"></label>
+      <img src="${esc(logoUrl())}" style="max-height:60px;border-radius:12px;margin-top:6px" />
+      <button class="primary-btn full" data-action="save-dev-app">💾 حفظ الهوية</button>
     </div>
-    <button class="primary-btn full" data-action="save-dev">💾 حفظ الإعدادات في Supabase</button>
-    <button class="outline-btn full" data-action="refresh">🔄 مزامنة الآن</button>
-    <div id="dbResult" class="hint">${state.dbTest || (state.lastSync ? 'آخر مزامنة: ' + state.lastSync.toLocaleString('ar-EG') : '—')}</div>
+
+    <div class="form-section"><h3>🗄️ قاعدة البيانات</h3>
+      <label class="field-label">اسم المشروع<input id="dev_dbProjectName" value="${esc(s.dbProjectName || '')}"></label>
+      <label class="field-label">الحساب/المالك<input id="dev_dbAccountName" value="${esc(s.dbAccountName || '')}"></label>
+      <label class="field-label">Supabase URL<input id="dev_dbUrl" value="${esc(SUPABASE_URL)}"></label>
+      <label class="field-label">Supabase Key<input id="dev_dbKey" value="${esc(SUPABASE_KEY)}"></label>
+      <button class="primary-btn full" data-action="save-dev-db">💾 حفظ قاعدة البيانات</button>
+      <button class="outline-btn full" data-action="test-db">🔌 اختبار الاتصال</button>
+      <div class="hint">${state.dbTest || '—'}</div>
+      <p class="hint">⚠️ عند تغيير الرابط/المفتاح، سيحتاج التطبيق لإعادة تحميل.</p>
+    </div>
+
+    <div class="form-section"><h3>🗺️ خرائط جوجل (اختياري)</h3>
+      <label class="field-label">مفتاح Google Maps API<input id="dev_googleMapsKey" value="${esc(s.googleMapsKey || '')}" placeholder="AIza..."></label>
+      <label class="checkline"><input type="checkbox" id="dev_googleMapsEnabled" ${s.googleMapsEnabled ? 'checked' : ''}> تفعيل خرائط جوجل</label>
+      <button class="primary-btn full" data-action="save-dev-maps">💾 حفظ</button>
+      <p class="hint">عند التفعيل مستقبلاً سيتم استخدام Google Maps بدلاً من OpenStreetMap (يحتاج إضافة SDK).</p>
+    </div>
+
+    <div class="form-section"><h3>📱 OTP (اختياري)</h3>
+      <label class="checkline"><input type="checkbox" id="dev_otpEnabled" ${s.otpEnabled ? 'checked' : ''}> تفعيل نظام OTP</label>
+      <label class="field-label">مزود OTP<select id="dev_otpProvider">
+        <option value="supabase" ${s.otpProvider === 'supabase' ? 'selected' : ''}>Supabase Auth Phone</option>
+        <option value="custom" ${s.otpProvider === 'custom' ? 'selected' : ''}>خادم مخصص</option>
+      </select></label>
+      <label class="field-label">رابط إرسال OTP (مخصص)<input id="dev_otpWebhookSend" value="${esc(s.otpWebhookSend || '')}"></label>
+      <label class="field-label">رابط التحقق من OTP (مخصص)<input id="dev_otpWebhookVerify" value="${esc(s.otpWebhookVerify || '')}"></label>
+      <button class="primary-btn full" data-action="save-dev-otp">💾 حفظ</button>
+    </div>
+
+    <div class="form-section"><h3>👨‍💼 إنشاء حساب مدير</h3>
+      <label class="field-label">الاسم<input id="newAdminName" placeholder="اسم المدير"></label>
+      <label class="field-label">رقم الهاتف<input id="newAdminPhone" placeholder="01xxxxxxxxx"></label>
+      <label class="field-label">كلمة المرور<input id="newAdminPassword" type="password" minlength="6"></label>
+      <button class="primary-btn full" data-action="create-admin">إنشاء حساب مدير</button>
+      <p class="hint">سيتم إنشاء الحساب مباشرة في Supabase (role = admin).</p>
+    </div>
   </main>`;
 }
 
@@ -1023,6 +1093,10 @@ async function hashPassword(value) {
   return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2,'0')).join('');
 }
 async function sendRealOtp(phone) {
+  if (!state.settings.otpEnabled) {
+    // ✅ عند تعطيل OTP، نقبل التسجيل مباشرة
+    return 'OTP معطّل — التسجيل المباشر';
+  }
   const p = normPhone(phone);
   const r = await fetch(sbUrl('/auth/v1/otp'), {
     method: 'POST', headers: sbHeaders({'Content-Type':'application/json'}),
@@ -1035,6 +1109,7 @@ async function sendRealOtp(phone) {
   return 'تم إرسال كود OTP إلى ' + phone;
 }
 async function verifyRealOtp(phone, code) {
+  if (!state.settings.otpEnabled) return true;
   const p = normPhone(phone);
   const r = await fetch(sbUrl('/auth/v1/verify'), {
     method: 'POST', headers: sbHeaders({'Content-Type':'application/json'}),
@@ -1064,16 +1139,16 @@ const signupExtraHTML = () =>
 function auth() {
   if (state.otpStep === 'verify' && state.pendingSignup) {
     return `<main class="page auth-page">
-      <div class="auth-brand"><img src="./assets/yalla-toktok-logo.jpg"><h1>تحقق من رقم الهاتف</h1><p>أرسلنا كود OTP إلى <b dir="ltr">${esc(state.pendingSignup.phone)}</b></p></div>
+      <div class="auth-brand"><img src="${esc(logoUrl())}"><h1>تحقق من رقم الهاتف</h1><p>أرسلنا كود OTP إلى <b dir="ltr">${esc(state.pendingSignup.phone)}</b></p></div>
       <div class="form-section"><form id="otpForm">
-        <label class="field-label">كود OTP (6 أرقام)<input name="code" required inputmode="numeric" maxlength="6"></label>
+        <label class="field-label">كود OTP<input name="code" required inputmode="numeric" maxlength="6"></label>
         <button class="primary-btn full">تأكيد الكود</button>
       </form>
       <button class="outline-btn full" data-action="otp-cancel">إلغاء</button>
       </div></main>`;
   }
   return `<main class="page auth-page">
-    <div class="auth-brand"><img src="./assets/yalla-toktok-logo.jpg"><h1>أهلاً بك في يلا توكتوك</h1><p>سجل الدخول أو أنشئ حساباً جديداً.</p></div>
+    <div class="auth-brand"><img src="${esc(logoUrl())}"><h1>أهلاً بك في ${esc(appName())}</h1><p>سجل الدخول أو أنشئ حساباً جديداً.</p></div>
     <div class="form-section">
       <div class="auth-tabs">
         <button class="${state.authMode === 'login' ? 'active' : ''}" data-action="auth-mode" data-mode="login">تسجيل الدخول</button>
@@ -1098,22 +1173,18 @@ const nav = () => {
 };
 
 function render() {
+  document.title = appName();
   const pages = {auth, home, booking, orders, driver, request: requestDetails, earnings, profile, admin, developer};
   document.getElementById('app').innerHTML = `<div class="app">${state.screen === 'auth' ? '' : header()}${(pages[state.screen] || auth)()}${nav()}</div>`;
-  if (state.screen === 'booking') {
-    setTimeout(initMap, 200);
-  }
+  if (state.screen === 'booking') setTimeout(initMap, 200);
   if (state.screen === 'request') {
     const r = state.requests.find(x => x.id === state.activeId);
-    if (r && ['accepted','in_progress'].includes(r.status)) {
-      setTimeout(() => initTripMap(r.id), 300);
-      setTimeout(() => { try { state.tripMap && state.tripMap.invalidateSize(); } catch {} }, 700);
-    }
+    if (r && ['accepted','in_progress'].includes(r.status)) setTimeout(() => initTripMap(r.id), 300);
   }
 }
 
 // =========================================================
-// منطق الطلبات والعروض
+// منطق الطلبات
 // =========================================================
 function startService(id) { state.service = id; state.workers = 0; state.calcDistanceKm = 0; state.autoPrice = null; go('booking'); }
 
@@ -1131,7 +1202,7 @@ async function addRequest(d) {
   state.requests.unshift(r);
   state.activeId = r.id;
   state.deliveryPhoto = ''; state.afterPhoto = '';
-  toast('تم تسجيل الطلب في Supabase');
+  toast('تم تسجيل الطلب');
   go('request');
   scheduleSync(500);
 }
@@ -1147,9 +1218,9 @@ async function sendOffer(id, d) {
   };
   if (!o.price || o.price <= 0) { toast('أدخل سعراً صحيحاً'); return; }
   const res = await sbUpsert('offers', offerToRow(o));
-  if (!res) { toast('فشل حفظ العرض — راجع Console'); return; }
+  if (!res) { toast('فشل حفظ العرض'); return; }
   state.offers.push(o);
-  toast('تم إرسال عرضك — في انتظار قبول العميل');
+  toast('تم إرسال عرضك');
   render();
   scheduleSync(500);
 }
@@ -1175,15 +1246,6 @@ async function acceptOffer(offerId) {
 const pinIcon = (color, emoji) => L.divIcon({className:'', html:`<div style="background:${color};color:#fff;width:36px;height:36px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,.35);font-size:19px"><span style="transform:rotate(45deg)">${emoji}</span></div>`, iconSize:[36,36], iconAnchor:[18,36]});
 const arrowIcon = angle => L.divIcon({className:'', html:`<div style="width:44px;height:44px;background:#ef7d2e;border:3px solid #fff;border-radius:50%;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(0,0,0,.4);font-size:24px;transform:rotate(${angle}deg)">➤</div>`, iconSize:[44,44], iconAnchor:[22,22]});
 
-function nearestTuktuks(center) {
-  const real = state.users.filter(u => u.role === 'driver' && !u.blocked && u.driverStatus === 'approved');
-  const list = real.map((d, i) => {
-    const p = d.lastLoc || {lat: center.lat + (0.004 * (i % 3) - 0.004), lon: center.lon + (0.004 * Math.floor(i/3) - 0.004)};
-    return {name: d.name, real: true, ...p, km: distKm(center, p)};
-  });
-  return list.sort((a, b) => a.km - b.km).slice(0, 6);
-}
-
 function updateMarkers() {
   const m = state.map; if (!m || typeof L === 'undefined') return;
   state.mapMarkers.forEach(k => { try { m.removeLayer(k); } catch {} });
@@ -1198,20 +1260,12 @@ function updateMarkers() {
     k.on('dragend', () => { const ll = k.getLatLng(); setPoint(ll.lat, ll.lng, 'dropoff'); });
     state.mapMarkers.push(k);
   }
-  if (state.pickupPoint) {
-    state.nearest = nearestTuktuks(state.pickupPoint);
-    state.nearest.forEach(n => {
-      const k = L.marker([n.lat, n.lon], {icon: L.divIcon({className:'', html:`<div style="background:#111827;color:#fff;border:2px solid #fff;border-radius:50%;width:32px;height:32px;display:flex;align-items:center;justify-content:center;font-size:17px;box-shadow:0 3px 10px rgba(0,0,0,.35)">🛺</div>`, iconSize:[32,32], iconAnchor:[16,16]})}).addTo(m);
-      k.bindPopup(`<b>${esc(n.name)}</b> · على بعد ${n.km.toFixed(1)} كم`);
-      state.mapMarkers.push(k);
-    });
-  }
 }
 
 function initMap() {
   const el = document.getElementById('bookingMap'); if (!el) return;
   const lat = state.pickupPoint?.lat || 25.6872, lon = state.pickupPoint?.lon || 32.6396;
-  el.innerHTML = `<div class="map-type-toggle" style="position:static;margin-bottom:8px"><button type="button" data-action="maptype" data-maptype="streets" class="${state.mapType === 'streets' ? 'active' : ''}">🗺 شوارع</button><button type="button" data-action="maptype" data-maptype="satellite" class="${state.mapType === 'satellite' ? 'active' : ''}">🛰 قمر صناعي</button></div><div id="leafletMap" style="height:340px;border-radius:16px;overflow:hidden;background:#eee"></div><div class="row-actions" style="margin-top:8px"><button type="button" class="outline-btn" data-action="locate" data-target="">📍 موقعي الحالي</button><a class="outline-btn" target="_blank" href="${gmapLink(lat, lon)}">فتح على الخريطة ↗</a></div><small class="hint">اضغط على الخريطة لتحديد ${state.mapTarget === 'dropoff' ? 'مكان الوصول' : 'مكان الاستلام'}.</small>`;
+  el.innerHTML = `<div class="map-type-toggle" style="position:static;margin-bottom:8px"><button type="button" data-action="maptype" data-maptype="streets" class="${state.mapType === 'streets' ? 'active' : ''}">🗺 شوارع</button><button type="button" data-action="maptype" data-maptype="satellite" class="${state.mapType === 'satellite' ? 'active' : ''}">🛰 قمر صناعي</button></div><div id="leafletMap" style="height:340px;border-radius:16px;overflow:hidden;background:#eee"></div>`;
   try {
     if (typeof L === 'undefined') throw Error('Leaflet');
     if (state.map) { try { state.map.remove(); } catch {} }
@@ -1260,10 +1314,8 @@ function renderRoutes() {
   if (!state.map || !state.routes.length) return;
   state.routeLayers.forEach(l => { try { state.map.removeLayer(l); } catch {} });
   state.routeLayers = [];
-  const colors = ['#ef7d2e','#2563eb','#16a34a'];
   state.routes.forEach((rt, i) => {
-    const layer = L.geoJSON(rt.geometry, {style: {color: colors[i % 3], weight: i === state.selRoute ? 6 : 3, opacity: i === state.selRoute ? 1 : .55, dashArray: i === state.selRoute ? null : '6 6'}}).addTo(state.map);
-    layer.on('click', () => { state.selRoute = i; renderRoutes(); });
+    const layer = L.geoJSON(rt.geometry, {style: {color: i === 0 ? '#ef7d2e' : '#2563eb', weight: i === state.selRoute ? 6 : 3, opacity: i === state.selRoute ? 1 : .55}}).addTo(state.map);
     state.routeLayers.push(layer);
   });
   try { state.map.fitBounds(state.routeLayers[state.selRoute].getBounds(), {padding: [30, 30]}); } catch {}
@@ -1272,12 +1324,10 @@ function renderRoutes() {
 async function initTripMap(reqId) {
   const r = state.requests.find(x => x.id === reqId); if (!r) return;
   const el = document.getElementById('tripMap'); if (!el) return;
-
   if (el.offsetHeight === 0) { setTimeout(() => initTripMap(reqId), 300); return; }
 
   const a = r.pickupPoint || {lat: 25.6872, lon: 32.6396};
   const b = r.dropPoint   || {lat: 25.69,  lon: 32.65};
-
   el.innerHTML = `<div id="leafletTrip" style="height:340px;border-radius:16px;overflow:hidden;background:#eee"></div><p class="hint" id="tripEta">جارٍ حساب المسار…</p>`;
 
   try {
@@ -1287,14 +1337,7 @@ async function initTripMap(reqId) {
 
     const m = L.map('leafletTrip', {center: [a.lat, a.lon], zoom: 15, scrollWheelZoom: true});
     state.tripMap = m;
-
-    L.tileLayer(
-      state.mapType === 'satellite'
-        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-        : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-      {maxZoom: 19}
-    ).addTo(m);
-
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {maxZoom:19}).addTo(m);
     L.marker([a.lat, a.lon], {icon: pinIcon('#16a34a','📍')}).addTo(m).bindPopup('الاستلام');
     L.marker([b.lat, b.lon], {icon: pinIcon('#ef7d2e','🏁')}).addTo(m).bindPopup('الوصول');
 
@@ -1304,39 +1347,28 @@ async function initTripMap(reqId) {
       const j = await res.json();
       if (j.routes?.[0]?.geometry?.coordinates?.length) {
         coords = j.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
-        const eta = document.getElementById('tripEta');
-        if (eta) eta.textContent = `المسافة ${(j.routes[0].distance/1000).toFixed(1)} كم · الزمن ${Math.round(j.routes[0].duration/60)} دقيقة`;
       }
     } catch {}
 
     state.tripRouteCoords = coords;
     const line = L.polyline(coords, {color:'#ef7d2e', weight:6}).addTo(m);
     try { m.fitBounds(line.getBounds(), {padding: [30, 30]}); } catch {}
-
     startArrow(r);
-
     setTimeout(() => { try { m.invalidateSize(); } catch {} }, 400);
   } catch (e) {
-    console.error('initTripMap error', e);
     el.innerHTML = gmapEmbed(a.lat, a.lon);
   }
 }
 
-// =========================================================
-// السهم المتحرك على المسار
-// =========================================================
 function startArrow(r) {
   if (state.liveTimer) clearInterval(state.liveTimer);
   const coords = state.tripRouteCoords || [];
   if (!coords.length || !state.tripMap) return;
-
   let idx = 0;
   const mk = (pos, ang) => {
     if (state.tripArrow) { try { state.tripMap.removeLayer(state.tripArrow); } catch {} }
-    state.tripArrow = L.marker(pos, {icon: arrowIcon(ang), zIndexOffset: 1000})
-      .addTo(state.tripMap).bindPopup('🛺 السائق هنا');
+    state.tripArrow = L.marker(pos, {icon: arrowIcon(ang), zIndexOffset: 1000}).addTo(state.tripMap).bindPopup('🛺 السائق هنا');
   };
-
   const step = () => {
     if (r.driverLocation) {
       const dl = r.driverLocation;
@@ -1352,7 +1384,6 @@ function startArrow(r) {
       mk([dl.lat, dl.lon], ang);
       return;
     }
-
     if (idx >= coords.length - 1) idx = 0;
     const p = coords[idx];
     const n = coords[Math.min(idx + 1, coords.length - 1)];
@@ -1360,25 +1391,17 @@ function startArrow(r) {
     mk(p, ang);
     idx++;
   };
-
   step();
   state.liveTimer = setInterval(step, 1200);
 }
 
-// =========================================================
-// التتبع الحي (خارج handle)
-// =========================================================
 function startLiveTracking(reqId) {
   const r = state.requests.find(x => x.id === reqId);
   if (!r) return;
   if (!navigator.geolocation) { toast('الموقع غير متاح'); return; }
   navigator.geolocation.watchPosition(
     pos => {
-      r.driverLocation = {
-        lat: pos.coords.latitude,
-        lon: pos.coords.longitude,
-        updatedAt: new Date().toISOString()
-      };
+      r.driverLocation = {lat: pos.coords.latitude, lon: pos.coords.longitude, updatedAt: new Date().toISOString()};
       sbUpsert('requests', reqToRow(r));
       if (state.tripMap) startArrow(r);
     },
@@ -1436,7 +1459,7 @@ function choosePlace(t, idx) {
   state.suggest[t] = []; renderSuggest(t, []);
   updateMarkers();
   if (state.pickupPoint && state.dropPoint) drawRoute();
-  if (t === 'pickup') { state.mapTarget = 'dropoff'; }
+  if (t === 'pickup') state.mapTarget = 'dropoff';
 }
 
 // =========================================================
@@ -1467,7 +1490,7 @@ document.addEventListener('click', e => {
 });
 
 // =========================================================
-// handle() — مُغلَقة بالكامل
+// handle()
 // =========================================================
 function handle(el) {
   const a = el.dataset.action;
@@ -1485,7 +1508,6 @@ function handle(el) {
     refreshAutoPrice();
   }
   if (a === 'pick-place') choosePlace(el.dataset.target, Number(el.dataset.idx));
-  if (a === 'choose-route') { state.selRoute = Number(el.dataset.idx); renderRoutes(); }
   if (a === 'refresh') { toast('جارٍ المزامنة...'); syncAll().then(() => { toast('تم'); render(); }); }
   if (a === 'accept') acceptOffer(el.dataset.offer);
 
@@ -1496,12 +1518,9 @@ function handle(el) {
       sbUpsert('requests', reqToRow(r));
       render();
       toast('تم التحديث');
-      if (r.status === 'in_progress' || r.status === 'accepted') {
-        setTimeout(() => initTripMap(r.id), 400);
-      }
+      if (r.status === 'in_progress' || r.status === 'accepted') setTimeout(() => initTripMap(r.id), 400);
     }
   }
-
   if (a === 'driver-start') {
     const r = state.requests.find(x => x.id === el.dataset.id);
     if (r) {
@@ -1513,7 +1532,6 @@ function handle(el) {
       setTimeout(() => initTripMap(r.id), 500);
     }
   }
-
   if (a === 'driver-complete') {
     const r = state.requests.find(x => x.id === el.dataset.id);
     if (r) {
@@ -1525,29 +1543,6 @@ function handle(el) {
       toast('تم إنهاء الرحلة');
     }
   }
-
-  if (a === 'share-location') {
-    const r = state.requests.find(x => x.id === el.dataset.id);
-    if (r && navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(pos => {
-        r.driverLocation = {lat: pos.coords.latitude, lon: pos.coords.longitude, updatedAt: new Date().toISOString()};
-        sbUpsert('requests', reqToRow(r));
-        toast('تم مشاركة موقعك');
-        render();
-      });
-    }
-  }
-
-  if (a === 'rate-customer') {
-    const r = state.requests.find(x => x.id === el.dataset.id);
-    const score = +document.getElementById('driverRate-' + r.id).value;
-    const rating = {id: uid(), requestId: r.id, driverId: r.driverId, score, note: '', forUser: r.customerId};
-    sbUpsert('ratings', ratingToRow(rating));
-    state.ratings.push(rating);
-    toast('تم تقييم العميل');
-    render();
-  }
-
   if (a === 'rate') {
     const r = state.requests.find(x => x.id === state.activeId);
     const score = +document.getElementById('ratingScore').value;
@@ -1558,29 +1553,29 @@ function handle(el) {
     toast('شكراً لتقييمك');
     render();
   }
-
   if (a === 'driver-approve') {
     const u = state.users.find(x => x.id === el.dataset.id);
     if (u) { u.driverStatus = 'approved'; sbUpsert('users', userToRow(u)); toast('تمت الموافقة'); render(); }
   }
-
   if (a === 'driver-reject') {
     const u = state.users.find(x => x.id === el.dataset.id);
     const reason = prompt('سبب الرفض:', '');
     if (u && reason != null) { u.driverStatus = 'rejected'; u.driverRejectReason = reason; sbUpsert('users', userToRow(u)); toast('تم الرفض'); render(); }
   }
-
   if (a === 'admin-toggle-user') {
     const u = state.users.find(x => x.id === el.dataset.id);
-    if (u) { u.blocked = !u.blocked; sbUpsert('users', userToRow(u)); toast(u.blocked ? 'تم الحظر' : 'تم رفع الحظر'); render(); }
+    if (u) {
+      u.blocked = !u.blocked;
+      sbUpsert('users', userToRow(u));
+      toast(u.blocked ? '🚫 تم الحظر — لن يستطيع التسجيل مرة أخرى' : 'تم رفع الحظر');
+      render();
+    }
   }
-
   if (a === 'admin-assign') {
     const r = state.requests.find(x => x.id === el.dataset.id);
     const d = state.users.find(x => x.id === document.getElementById('assign-' + r.id).value);
     if (r && d) { r.driverId = d.id; r.acceptedDriver = d.name; r.status = 'accepted'; sbUpsert('requests', reqToRow(r)); toast('تم التوزيع'); render(); }
   }
-
   if (a === 'topup-approve') {
     const x = state.topups.find(v => v.id === el.dataset.id);
     if (x && x.status === 'pending') {
@@ -1592,16 +1587,15 @@ function handle(el) {
       render();
     }
   }
-
   if (a === 'topup-reject') {
     const x = state.topups.find(v => v.id === el.dataset.id);
     const reason = prompt('سبب الرفض:', '');
     if (x && reason != null) { x.status = 'rejected'; x.rejectReason = reason; sbUpsert('topups', topupToRow(x)); render(); }
   }
-
   if (a === 'admin-tab') { state.adminTab = el.dataset.tab; render(); }
 
-  if (a === 'save-dev') {
+  // ✅ إعدادات الأدمن
+  if (a === 'save-admin-settings') {
     state.settings.commission = Number(document.getElementById('commission').value || 0);
     state.settings.emergency = document.getElementById('emergency').value || '123';
     state.settings.topupFeePct = Number(document.getElementById('topupFeePct').value || 0);
@@ -1615,14 +1609,72 @@ function handle(el) {
       surgeThreshold: Number(document.getElementById('pr_surgeThreshold').value || 0),
       surgeStep: Number(document.getElementById('pr_surgeStep').value || 0)
     };
-    sbUpsert('settings', {key: 'app', value: state.settings}, 'key').then(() => toast('تم الحفظ في Supabase'));
+    saveSettingsToCloud().then(() => toast('تم حفظ الإعدادات في Supabase'));
   }
 
-  if (a === 'copy-ussd') {
-    const code = document.getElementById('topupUSSDCode')?.textContent || '';
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(code).then(() => toast('تم نسخ الكود'));
-  }
+  // ✅ تعديل الحساب الشخصي
+  if (a === 'edit-profile') { state.editProfile = true; render(); }
+  if (a === 'cancel-edit-profile') { state.editProfile = false; render(); }
 
+  // ✅ إعدادات المطور
+  if (a === 'save-dev-app') {
+    state.settings.appName = document.getElementById('dev_appName').value.trim() || 'يلا توكتوك';
+    state.settings.appTagline = document.getElementById('dev_appTagline').value.trim() || 'مشوارك ونقلتك في الأقصر';
+    state.settings.logoUrl = document.getElementById('dev_logoUrl').value.trim() || './assets/yalla-toktok-logo.jpg';
+    saveSettingsToCloud().then(() => toast('تم حفظ هوية التطبيق'));
+    render();
+  }
+  if (a === 'save-dev-db') {
+    state.settings.dbProjectName = document.getElementById('dev_dbProjectName').value.trim();
+    state.settings.dbAccountName = document.getElementById('dev_dbAccountName').value.trim();
+    const newUrl = document.getElementById('dev_dbUrl').value.trim();
+    const newKey = document.getElementById('dev_dbKey').value.trim();
+    if (newUrl) SUPABASE_URL = newUrl;
+    if (newKey) SUPABASE_KEY = newKey;
+    saveSettingsToCloud().then(() => toast('تم حفظ إعدادات قاعدة البيانات — أعد التحميل لتطبيق الرابط الجديد'));
+  }
+  if (a === 'save-dev-maps') {
+    state.settings.googleMapsKey = document.getElementById('dev_googleMapsKey').value.trim();
+    state.settings.googleMapsEnabled = document.getElementById('dev_googleMapsEnabled').checked;
+    saveSettingsToCloud().then(() => toast('تم الحفظ'));
+  }
+  if (a === 'save-dev-otp') {
+    state.settings.otpEnabled = document.getElementById('dev_otpEnabled').checked;
+    state.settings.otpProvider = document.getElementById('dev_otpProvider').value;
+    state.settings.otpWebhookSend = document.getElementById('dev_otpWebhookSend').value.trim();
+    state.settings.otpWebhookVerify = document.getElementById('dev_otpWebhookVerify').value.trim();
+    saveSettingsToCloud().then(() => toast('تم الحفظ'));
+  }
+  if (a === 'test-db') {
+    (async () => {
+      try {
+        const r = await fetch(sbUrl('/rest/v1/'), {headers: sbHeaders()});
+        state.dbTest = r.ok ? '✅ الاتصال ناجح' : '⚠️ فشل: HTTP ' + r.status;
+      } catch (e) { state.dbTest = '❌ فشل: ' + e.message; }
+      render();
+    })();
+  }
+  if (a === 'create-admin') {
+    (async () => {
+      const name = document.getElementById('newAdminName').value.trim();
+      const phone = document.getElementById('newAdminPhone').value.trim();
+      const password = document.getElementById('newAdminPassword').value;
+      if (!name || !phone || password.length < 6) { toast('أدخل الاسم والهاتف وكلمة مرور 6 أحرف على الأقل'); return; }
+      const existing = await sbGet('users', `select=*&phone=eq.${encodeURIComponent(phone)}`);
+      if (existing.length) { toast('رقم الهاتف مسجل بالفعل'); return; }
+      const u = {
+        id: uid(), name, phone, role: 'admin',
+        passwordHash: await hashPassword(password),
+        balance: 0, totalRecharged: 0, blocked: false
+      };
+      await sbUpsert('users', userToRow(u));
+      toast('✅ تم إنشاء حساب الأدمن — يمكنه الدخول برقمه');
+      document.getElementById('newAdminName').value = '';
+      document.getElementById('newAdminPhone').value = '';
+      document.getElementById('newAdminPassword').value = '';
+      scheduleSync(500);
+    })();
+  }
   if (a === 'locate') {
     const target = el.dataset.target || state.mapTarget;
     if (!navigator.geolocation) { toast('الموقع غير متاح'); return; }
@@ -1631,23 +1683,9 @@ function handle(el) {
       state.map?.setView([p.coords.latitude, p.coords.longitude], 16);
     });
   }
-
   if (a === 'otp-cancel') { state.pendingSignup = null; state.otpStep = null; render(); }
-
-  if (a === 'start-live-driver') {
-    const mine = state.requests.find(r => r.driverId === user()?.id && (r.status === 'accepted' || r.status === 'in_progress'));
-    if (mine) {
-      state.activeId = mine.id;
-      go('request');
-      setTimeout(() => { initTripMap(mine.id); startLiveTracking(mine.id); }, 600);
-    } else toast('مفيش رحلة نشطة');
-  }
-
-  if (a === 'start-live') {
-    startLiveTracking(el.dataset.id);
-    initTripMap(el.dataset.id);
-  }
-} // ✅ نهاية handle
+  if (a === 'start-live') { startLiveTracking(el.dataset.id); initTripMap(el.dataset.id); }
+}
 
 // =========================================================
 // submit
@@ -1666,7 +1704,7 @@ document.addEventListener('submit', async e => {
       const row = rows.find(x => x.local_id);
       if (!row) { toast('رقم الهاتف غير مسجل'); return; }
       const u = rowToUser(row);
-      if (u.blocked) { toast('هذا الحساب محظور'); return; }
+      if (u.blocked) { toast('🚫 هذا الحساب محظور — لا يمكنك الدخول'); return; }
       const hash = await hashPassword(password);
       if (u.passwordHash && u.passwordHash !== hash) { toast('كلمة المرور غير صحيحة'); return; }
       state.user = u; saveSession(u);
@@ -1678,7 +1716,11 @@ document.addEventListener('submit', async e => {
       const role = String(fd.get('role') || 'customer');
       if (!name) { toast('أدخل الاسم'); return; }
       const existing = await sbGet('users', `select=*&phone=eq.${encodeURIComponent(phone)}`);
-      if (existing.length) { toast('رقم الهاتف مسجل بالفعل'); return; }
+      if (existing.length) {
+        const blockedRow = existing.find(x => x.blocked);
+        if (blockedRow) { toast('🚫 هذا الرقم محظور ولا يمكنه التسجيل مرة أخرى'); return; }
+        toast('رقم الهاتف مسجل بالفعل'); return;
+      }
 
       let driverDocs = {}, toktokNumber = '';
       if (role === 'driver') {
@@ -1689,12 +1731,30 @@ document.addEventListener('submit', async e => {
           driverDocs[k] = await readFileDataURL(file);
         }
       }
-      try {
-        await sendRealOtp(phone);
-        state.pendingSignup = {name, phone, password, role, driverDocs, toktokNumber};
-        state.otpStep = 'verify';
-        render();
-      } catch (err) { toast(err.message); }
+
+      if (state.settings.otpEnabled) {
+        try {
+          await sendRealOtp(phone);
+          state.pendingSignup = {name, phone, password, role, driverDocs, toktokNumber};
+          state.otpStep = 'verify';
+          render();
+        } catch (err) { toast(err.message); }
+      } else {
+        // ✅ التسجيل المباشر عند تعطيل OTP
+        const u = {
+          id: uid(), name, phone, role,
+          passwordHash: await hashPassword(password),
+          balance: 0, totalRecharged: 0, blocked: false,
+          driverStatus: role === 'driver' ? 'pending' : undefined,
+          driverDocs: role === 'driver' ? driverDocs : undefined,
+          toktokNumber
+        };
+        await sbUpsert('users', userToRow(u));
+        state.user = u; saveSession(u);
+        state.screen = role === 'driver' ? 'driver' : 'home';
+        render(); toast('تم إنشاء الحساب');
+        syncAll();
+      }
     }
   }
 
@@ -1706,7 +1766,7 @@ document.addEventListener('submit', async e => {
       const u = {
         id: uid(), name: p.name, phone: p.phone, role: p.role,
         passwordHash: await hashPassword(p.password),
-        balance: 0, totalRecharged: 0,
+        balance: 0, totalRecharged: 0, blocked: false,
         driverStatus: p.role === 'driver' ? 'pending' : undefined,
         driverDocs: p.role === 'driver' ? p.driverDocs : undefined,
         toktokNumber: p.toktokNumber
@@ -1718,6 +1778,33 @@ document.addEventListener('submit', async e => {
       render(); toast('تم إنشاء الحساب');
       syncAll();
     } catch (err) { toast(err.message); }
+  }
+
+  if (f.id === 'editProfileForm') {
+    const fd = new FormData(f);
+    const newName = String(fd.get('name') || '').trim();
+    const newPhone = String(fd.get('phone') || '').trim();
+    const newPass = String(fd.get('password') || '');
+    const newToktok = String(fd.get('toktokNumber') || '').trim();
+
+    if (!newName || !newPhone) { toast('أدخل الاسم والهاتف'); return; }
+
+    // ✅ منع تكرار الهاتف مع مستخدم آخر
+    const dup = state.users.find(u => u.phone === newPhone && u.id !== user().id);
+    if (dup) { toast('رقم الهاتف مستخدم بالفعل'); return; }
+
+    const u = state.users.find(x => x.id === user().id);
+    if (!u) return;
+    u.name = newName;
+    u.phone = newPhone;
+    if (newPass.length >= 6) u.passwordHash = await hashPassword(newPass);
+    if (user().role === 'driver') u.toktokNumber = newToktok;
+
+    await sbUpsert('users', userToRow(u));
+    state.user = u; saveSession(u);
+    state.editProfile = false;
+    toast('✅ تم تحديث بياناتك');
+    render();
   }
 
   if (f.id === 'bookingForm') {
@@ -1752,7 +1839,7 @@ document.addEventListener('submit', async e => {
     };
     await sbUpsert('topups', topupToRow(t));
     state.topups.unshift(t);
-    toast('تم إرسال طلب الشحن للأدمن'); render();
+    toast('تم إرسال طلب الشحن'); render();
   }
 
   if (f.id === 'expenseForm') {
@@ -1774,25 +1861,26 @@ document.addEventListener('change', async e => {
   if (t.id === 'afterPhoto' && t.files?.[0]) state.afterPhoto = await readFileDataURL(t.files[0]);
   if (t.dataset?.deliveryProof && t.files?.[0]) state.afterPhotoByRequest[t.dataset.deliveryProof] = await readFileDataURL(t.files[0]);
   if (t.id === 'topupMethodSelect') { state.topupMethod = t.value; render(); }
-});
-
-document.addEventListener('input', e => {
-  const f = document.getElementById('bookingForm');
-  if (!f) return;
-  if (['deliveryPrice','porterPrice'].includes(e.target.name)) {
-    f.dataset.userEdited = '1';
-    const dp = Number(f.querySelector('input[name="deliveryPrice"]').value || 0);
-    const pp = Number(f.querySelector('input[name="porterPrice"]').value || 0);
-    const tp = f.querySelector('input[name="price"]');
-    if (tp) tp.value = dp + pp;
+  if (t.id === 'dev_logoFile' && t.files?.[0]) {
+    state.settings.logoUrl = await readFileDataURL(t.files[0]);
+    saveSettingsToCloud().then(() => { toast('تم رفع الشعار'); render(); });
   }
 });
 
 // =========================================================
-// SQL — يمكن نسخه من Console عبر: console.log(window.YALLA_SQL)
+// SQL
 // =========================================================
 window.YALLA_SQL = `
--- ============ Migration: requests ============
+alter table public.users add column if not exists blocked boolean default false;
+alter table public.users add column if not exists local_id text unique;
+alter table public.users add column if not exists balance numeric(12,2) default 0;
+alter table public.users add column if not exists total_recharged numeric(12,2) default 0;
+alter table public.users add column if not exists password_hash text;
+alter table public.users add column if not exists driver_status text;
+alter table public.users add column if not exists driver_docs jsonb;
+alter table public.users add column if not exists toktok_number text;
+alter table public.users add column if not exists driver_reject_reason text;
+
 alter table public.requests add column if not exists local_id text;
 alter table public.requests add column if not exists customer_local_id text;
 alter table public.requests add column if not exists customer_name text;
@@ -1806,53 +1894,13 @@ alter table public.requests add column if not exists drop_lon double precision;
 alter table public.requests add column if not exists driver_lat double precision;
 alter table public.requests add column if not exists driver_lon double precision;
 alter table public.requests add column if not exists driver_location_at timestamptz;
-create unique index if not exists requests_local_id_key on public.requests(local_id);
-alter table public.requests alter column customer_id drop not null;
-alter table public.requests alter column driver_id drop not null;
-alter table public.requests alter column service drop not null;
-alter table public.requests alter column pickup drop not null;
-alter table public.requests alter column dropoff drop not null;
-alter table public.requests alter column price drop not null;
-alter table public.requests alter column delivery_price drop not null;
-alter table public.requests alter column porter_price drop not null;
-alter table public.requests alter column workers drop not null;
-alter table public.requests alter column status drop not null;
-alter table public.requests alter column price set default 0;
-alter table public.requests alter column delivery_price set default 0;
-alter table public.requests alter column porter_price set default 0;
-alter table public.requests alter column workers set default 0;
-alter table public.requests alter column status set default 'searching';
 
--- ============ Migration: offers ============
-alter table public.offers add column if not exists local_id text;
+alter table public.offers add column if not exists local_id text unique;
 alter table public.offers add column if not exists request_local_id text;
 alter table public.offers add column if not exists driver_local_id text;
 alter table public.offers add column if not exists driver_name text;
-create unique index if not exists offers_local_id_key on public.offers(local_id);
-alter table public.offers alter column request_id drop not null;
-alter table public.offers alter column driver_id drop not null;
-alter table public.offers alter column price drop not null;
-alter table public.offers alter column price set default 0;
-alter table public.offers alter column status set default 'pending';
-alter table public.offers alter column has_rope set default false;
-alter table public.offers alter column has_cover set default false;
 
--- ============ Migration: users ============
-alter table public.users add column if not exists local_id text;
-alter table public.users add column if not exists balance numeric(12,2) default 0;
-alter table public.users add column if not exists total_recharged numeric(12,2) default 0;
-alter table public.users add column if not exists password_hash text;
-alter table public.users add column if not exists driver_status text;
-alter table public.users add column if not exists driver_docs jsonb;
-alter table public.users add column if not exists toktok_number text;
-alter table public.users add column if not exists driver_reject_reason text;
-create unique index if not exists users_local_id_key on public.users(local_id);
-alter table public.users alter column blocked set default false;
-alter table public.users alter column balance set default 0;
-alter table public.users alter column total_recharged set default 0;
-
--- ============ Migration: topups ============
-alter table public.topups add column if not exists local_id text;
+alter table public.topups add column if not exists local_id text unique;
 alter table public.topups add column if not exists driver_local_id text;
 alter table public.topups add column if not exists driver_name text;
 alter table public.topups add column if not exists target_number text;
@@ -1860,34 +1908,19 @@ alter table public.topups add column if not exists ussd text;
 alter table public.topups add column if not exists fee numeric(12,2) default 0;
 alter table public.topups add column if not exists net numeric(12,2) default 0;
 alter table public.topups add column if not exists reject_reason text;
-create unique index if not exists topups_local_id_key on public.topups(local_id);
-alter table public.topups alter column amount drop not null;
-alter table public.topups alter column status drop not null;
 
--- ============ Migration: expenses ============
-alter table public.expenses add column if not exists local_id text;
-create unique index if not exists expenses_local_id_key on public.expenses(local_id);
-alter table public.expenses alter column title drop not null;
-alter table public.expenses alter column amount drop not null;
-
--- ============ Migration: ratings ============
-alter table public.ratings add column if not exists local_id text;
+alter table public.expenses add column if not exists local_id text unique;
+alter table public.ratings add column if not exists local_id text unique;
 alter table public.ratings add column if not exists request_local_id text;
 alter table public.ratings add column if not exists driver_local_id text;
-create unique index if not exists ratings_local_id_key on public.ratings(local_id);
-alter table public.ratings alter column score drop not null;
-alter table public.ratings alter column stars drop not null;
 
--- ============ settings ============
 create table if not exists public.settings (key text primary key, value jsonb not null default '{}'::jsonb);
 
--- ============ حذف الصفوف القديمة الفاسدة ============
-delete from public.requests where local_id is null;
-delete from public.offers where local_id is null;
-delete from public.users where local_id is null;
-delete from public.topups where local_id is null;
+alter table public.requests alter column customer_id drop not null;
+alter table public.requests alter column driver_id drop not null;
+alter table public.offers alter column request_id drop not null;
+alter table public.offers alter column driver_id drop not null;
 
--- ============ RLS ============
 alter table public.requests enable row level security;
 alter table public.offers enable row level security;
 alter table public.users enable row level security;
@@ -1898,43 +1931,18 @@ alter table public.settings enable row level security;
 
 drop policy if exists "anon_all" on public.requests;
 create policy "anon_all" on public.requests for all using (true) with check (true);
-
 drop policy if exists "anon_all" on public.offers;
 create policy "anon_all" on public.offers for all using (true) with check (true);
-
 drop policy if exists "anon_all" on public.users;
 create policy "anon_all" on public.users for all using (true) with check (true);
-
 drop policy if exists "anon_all" on public.topups;
 create policy "anon_all" on public.topups for all using (true) with check (true);
-
 drop policy if exists "anon_all" on public.expenses;
 create policy "anon_all" on public.expenses for all using (true) with check (true);
-
 drop policy if exists "anon_all" on public.ratings;
 create policy "anon_all" on public.ratings for all using (true) with check (true);
-
 drop policy if exists "anon_all" on public.settings;
 create policy "anon_all" on public.settings for all using (true) with check (true);
-
--- ============ settings app ============
-insert into public.settings (key, value)
-values ('app', '{
-  "commission": 5,
-  "emergency": "123",
-  "topupFeePct": 0,
-  "wallets": {"vodafone":"","instapay":"","orange":"","etisalat":"","bank":""},
-  "pricing": {
-    "baseFare": 20,
-    "perKm": 6,
-    "minFare": 30,
-    "porterFee": 10,
-    "surgeFactor": 1,
-    "surgeThreshold": 6,
-    "surgeStep": 0.1
-  }
-}'::jsonb)
-on conflict (key) do update set value = excluded.value;
 `;
 
 // =========================================================
