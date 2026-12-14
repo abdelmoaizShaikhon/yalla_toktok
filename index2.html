@@ -199,7 +199,7 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const money = n => `${Number(n || 0).toLocaleString('ar-EG')} ج.م`;
 const uid = () => `yt-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
 
-// ✅ الجلسة فقط في sessionStorage (حتى لا يخرج المستخدم عند التحديث) — لا تخزين للبيانات محلياً
+// ✅ الجلسة فقط في sessionStorage
 const saveSession = u => { try { u ? sessionStorage.setItem('yt_session', JSON.stringify(u)) : sessionStorage.removeItem('yt_session'); } catch {} };
 const readSession = () => { try { const v = sessionStorage.getItem('yt_session'); return v ? JSON.parse(v) : null; } catch { return null; } };
 
@@ -210,13 +210,8 @@ const state = {
     commission: 5, emergency: '123', topupFeePct: 0, mapType: 'streets',
     wallets: {vodafone:'', instapay:'', orange:'', etisalat:'', bank:''},
     pricing: {
-      baseFare: 20,        // أجرة أساسية
-      perKm: 6,            // سعر الكيلو
-      minFare: 30,         // أقل أجرة
-      porterFee: 10,       // أجرة المشال للعامل
-      surgeFactor: 1,      // معامل زيادة وقت الذروة
-      surgeThreshold: 6,   // عدد الطلبات النشطة الذي يبدأ بعده الـ surge
-      surgeStep: 0.1       // الزيادة لكل طلب فوق الحد
+      baseFare: 20, perKm: 6, minFare: 30, porterFee: 10,
+      surgeFactor: 1, surgeThreshold: 6, surgeStep: 0.1
     }
   },
   topupMethod: 'vodafone', activeId: null, user: readSession(),
@@ -234,7 +229,7 @@ const state = {
 };
 
 // =========================================================
-// Supabase helpers (ONLY source of truth)
+// Supabase helpers
 // =========================================================
 const sbUrl = p => SUPABASE_URL.replace(/\/$/,'') + p;
 const sbHeaders = (extra = {}) => ({apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY, ...extra});
@@ -266,7 +261,7 @@ async function sbUpsert(table, body, conflict = 'local_id') {
 }
 
 // =========================================================
-// تحويل الصفوف بين Supabase والـ state
+// تحويل الصفوف
 // =========================================================
 const rowToRequest = c => ({
   id: c.local_id,
@@ -297,13 +292,23 @@ const reqToRow = r => ({
   customer_name: r.customerName || null,
   driver_local_id: r.driverId || null,
   driver_name: r.acceptedDriver || null,
-  service: r.service, pickup: r.pickup, dropoff: r.dropoff, details: r.details || '',
-  price: r.price, delivery_price: r.deliveryPrice, porter_price: r.porterPrice,
+  service: r.service || 'goods',
+  pickup: r.pickup || '',
+  dropoff: r.dropoff || '',
+  details: r.details || '',
+  price: Number(r.price || 0),
+  delivery_price: Number(r.deliveryPrice || 0),
+  porter_price: Number(r.porterPrice || 0),
   accepted_price: r.acceptedPrice != null ? Number(r.acceptedPrice) : null,
-  toktok_type: r.toktokType, workers: r.workers || 0, status: r.status,
-  pickup_lat: r.pickupPoint?.lat ?? null, pickup_lon: r.pickupPoint?.lon ?? null,
-  drop_lat: r.dropPoint?.lat ?? null, drop_lon: r.dropPoint?.lon ?? null,
-  driver_lat: r.driverLocation?.lat ?? null, driver_lon: r.driverLocation?.lon ?? null,
+  toktok_type: r.toktokType || null,
+  workers: Number(r.workers || 0),
+  status: r.status || 'searching',
+  pickup_lat: r.pickupPoint?.lat ?? null,
+  pickup_lon: r.pickupPoint?.lon ?? null,
+  drop_lat: r.dropPoint?.lat ?? null,
+  drop_lon: r.dropPoint?.lon ?? null,
+  driver_lat: r.driverLocation?.lat ?? null,
+  driver_lon: r.driverLocation?.lon ?? null,
   driver_location_at: r.driverLocation?.updatedAt ?? null
 });
 
@@ -335,9 +340,15 @@ const rowToOffer = c => ({
   hasRope: !!c.has_rope, hasCover: !!c.has_cover, status: c.status
 });
 const offerToRow = o => ({
-  local_id: o.id, request_local_id: o.requestId, driver_local_id: o.driverId,
-  driver_name: o.driverName, price: o.price, note: o.note || '',
-  has_rope: !!o.hasRope, has_cover: !!o.hasCover, status: o.status
+  local_id: o.id,
+  request_local_id: o.requestId || null,
+  driver_local_id: o.driverId || null,
+  driver_name: o.driverName || '',
+  price: Number(o.price || 0),
+  note: o.note || '',
+  has_rope: !!o.hasRope,
+  has_cover: !!o.hasCover,
+  status: o.status || 'pending'
 });
 
 const rowToTopup = c => ({
@@ -368,7 +379,7 @@ const ratingToRow = r => ({
 });
 
 // =========================================================
-// مزامنة Supabase فقط (سحب ثم رفع)
+// مزامنة Supabase فقط
 // =========================================================
 let syncTimer = null, syncing = false, pendingSync = false;
 
@@ -381,35 +392,25 @@ async function syncAll(silent = false) {
   if (syncing) { pendingSync = true; return; }
   syncing = true; state.syncing = true;
   try {
-    // 1) سحب كل شيء من Supabase
     const [uRows, rRows, oRows, tRows, eRows, raRows, sRows] = await Promise.all([
       sbGet('users'), sbGet('requests'), sbGet('offers'),
       sbGet('topups'), sbGet('expenses'), sbGet('ratings'),
       sbGet('settings', 'select=*')
     ]);
 
-    const validUsers = uRows.filter(x => x.local_id);
-    const validReqs = rRows.filter(x => x.local_id);
-    const validOffers = oRows.filter(x => x.local_id);
-    const validTopups = tRows.filter(x => x.local_id);
-    const validExpenses = eRows.filter(x => x.local_id);
-    const validRatings = raRows.filter(x => x.local_id);
+    state.users = uRows.filter(x => x.local_id).map(rowToUser);
+    state.requests = rRows.filter(x => x.local_id).map(rowToRequest);
+    state.offers = oRows.filter(x => x.local_id).map(rowToOffer);
+    state.topups = tRows.filter(x => x.local_id).map(rowToTopup);
+    state.expenses = eRows.filter(x => x.local_id).map(rowToExpense);
+    state.ratings = raRows.filter(x => x.local_id).map(rowToRating);
 
-    state.users = validUsers.map(rowToUser);
-    state.requests = validReqs.map(rowToRequest);
-    state.offers = validOffers.map(rowToOffer);
-    state.topups = validTopups.map(rowToTopup);
-    state.expenses = validExpenses.map(rowToExpense);
-    state.ratings = validRatings.map(rowToRating);
-
-    // تحديث المستخدم الحالي من البيانات السحابية
     if (state.user) {
       const fresh = state.users.find(u => u.id === state.user.id);
       if (fresh) { state.user = fresh; saveSession(fresh); }
       else { state.user = null; saveSession(null); }
     }
 
-    // تحميل الإعدادات
     sRows.forEach(row => {
       if (row.key === 'app') {
         const val = row.value || {};
@@ -421,8 +422,6 @@ async function syncAll(silent = false) {
       }
     });
 
-    // 2) رفع أي تغييرات محلية (الطلبات المعلقة في الذاكرة لم تُرسل بعد)
-    // أي عملية محلية تستدعي pushX فوراً؛ هنا نعيد رفع الحالة الحالية للتأكيد
     for (const r of state.requests) await sbUpsert('requests', reqToRow(r));
     for (const o of state.offers) await sbUpsert('offers', offerToRow(o));
     for (const u of state.users) await sbUpsert('users', userToRow(u));
@@ -437,19 +436,11 @@ async function syncAll(silent = false) {
   syncing = false; state.syncing = false;
   if (pendingSync) { pendingSync = false; scheduleSync(300); }
 
-  // إعادة الرسم إذا لزم
   if (state.ready && ['orders','driver','request','admin','earnings'].includes(state.screen)) {
     if (!document.activeElement || !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)) {
       render();
     }
   }
-}
-
-// رفع كائن واحد فوراً ثم مزامنة خفيفة
-async function push(table, row) {
-  const res = await sbUpsert(table, row);
-  scheduleSync(600);
-  return res;
 }
 
 // =========================================================
@@ -503,12 +494,11 @@ const topupCalc = amount => {
   return {fee, net: Number(amount || 0) - fee};
 };
 const vodafoneUSSD = (number, amount) => `*9*7*${String(number || '').replace(/\D/g,'')}*${Number(amount || 0)}#`;
-const ussdTelLink = code => 'tel:' + code.replace(/\*/g,'%2A').replace(/#/g,'%23');
 const topupStatusLabel = s => s === 'pending' ? '⏳ قيد المراجعة' : s === 'approved' ? '✅ تمت الموافقة ونزل الرصيد' : s === 'rejected' ? '❌ مرفوض' : '—';
 const driverTopups = id => state.topups.filter(x => x.driverId === id).sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
 
 // =========================================================
-// حساب السعر المقترح (أقرب توصيلة + surge الطلبات)
+// حساب السعر المقترح
 // =========================================================
 const distKm = (a, b) => {
   const R = 6371, dLa = (b.lat - a.lat) * Math.PI / 180, dLo = (b.lon - a.lon) * Math.PI / 180;
@@ -528,7 +518,6 @@ function surgeMultiplier() {
   return Math.max(1, Number(p.surgeFactor || 1) + extra);
 }
 
-// يحسب المسار الفعلي (أقرب توصيلة) باستخدام OSRM
 async function calcRouteDistanceKm(a, b) {
   if (!a || !b) return 0;
   try {
@@ -841,6 +830,19 @@ function requestDetails() {
       ${r.status === 'in_progress' ? '<button class="primary-btn full" data-action="status" data-status="completed">إنهاء الرحلة</button>' : ''}
       ${r.status === 'completed' ? `<div class="form-section"><h3>تقييم السائق</h3><select id="ratingScore"><option value="5">5 نجوم</option><option value="4">4 نجوم</option><option value="3">3 نجوم</option><option value="2">نجمتان</option><option value="1">نجمة</option></select><input id="ratingNote" placeholder="تعليق اختياري"><button class="primary-btn full" data-action="rate">إرسال التقييم</button></div>` : ''}
     </div>
+    ${(r.status === 'accepted' || r.status === 'in_progress') ? `
+      <div class="form-section"><h3>🗺 تتبع الشحنة لحظياً</h3>
+        <div id="tripMap" class="map-box" style="min-height:340px"><div class="map-placeholder">جارٍ تجهيز خريطة الرحلة…</div></div>
+        <div class="row-actions">
+          <button type="button" class="primary-btn" data-action="start-live" data-id="${r.id}">▶ بدء التتبع الحي</button>
+        </div>
+      </div>` : ''}
+    ${r.driverLocation ? `
+      <div class="driver-location-card"><b>📍 موقع السائق الآن</b>
+        <p>مشاركة حية من السائق</p>
+        <a class="primary-btn" target="_blank" href="https://www.openstreetmap.org/?mlat=${r.driverLocation.lat}&mlon=${r.driverLocation.lon}">فتح موقع السائق على الخريطة</a>
+        <small class="hint">آخر تحديث: ${new Date(r.driverLocation.updatedAt).toLocaleString('ar-EG')}</small>
+      </div>` : ''}
     <h2>عروض السائقين (${offers.length})</h2>
     ${offers.map(o => `<div class="offer-card">
       <div class="offer-info"><b>${esc(o.driverName)}</b> ${ratingBadge(o.driverId)}<small>${esc(o.note || '')}</small></div>
@@ -1103,12 +1105,15 @@ function render() {
   }
   if (state.screen === 'request') {
     const r = state.requests.find(x => x.id === state.activeId);
-    if (r && (r.status === 'accepted' || r.status === 'in_progress')) setTimeout(() => initTripMap(r.id), 400);
+    if (r && ['accepted','in_progress'].includes(r.status)) {
+      setTimeout(() => initTripMap(r.id), 300);
+      setTimeout(() => { try { state.tripMap && state.tripMap.invalidateSize(); } catch {} }, 700);
+    }
   }
 }
 
 // =========================================================
-// منطق الطلبات والعروض (كلها Supabase)
+// منطق الطلبات والعروض
 // =========================================================
 function startService(id) { state.service = id; state.workers = 0; state.calcDistanceKm = 0; state.autoPrice = null; go('booking'); }
 
@@ -1122,7 +1127,6 @@ async function addRequest(d) {
     pickupPoint: state.pickupPoint, dropPoint: state.dropPoint,
     createdAt: new Date().toISOString(), status: 'searching'
   };
-  // ✅ ارفع الطلب فوراً لـ Supabase
   await sbUpsert('requests', reqToRow(r));
   state.requests.unshift(r);
   state.activeId = r.id;
@@ -1136,12 +1140,14 @@ async function sendOffer(id, d) {
   const r = state.requests.find(x => x.id === id);
   if (!r) return;
   const o = {
-    id: uid(), requestId: id, driverId: user().id, driverName: user().name,
-    price: Number(d.price), note: d.note || '',
+    id: uid(), requestId: id, driverId: user().id, driverName: user().name || '',
+    price: Number(d.price || 0), note: d.note || '',
     hasRope: !!d.hasRope, hasCover: !!d.hasCover, status: 'pending',
     createdAt: new Date().toISOString()
   };
-  await sbUpsert('offers', offerToRow(o));
+  if (!o.price || o.price <= 0) { toast('أدخل سعراً صحيحاً'); return; }
+  const res = await sbUpsert('offers', offerToRow(o));
+  if (!res) { toast('فشل حفظ العرض — راجع Console'); return; }
   state.offers.push(o);
   toast('تم إرسال عرضك — في انتظار قبول العميل');
   render();
@@ -1157,7 +1163,6 @@ async function acceptOffer(offerId) {
   r.driverId = o.driverId;
   r.acceptedDriver = o.driverName;
   o.status = 'accepted';
-  // ✅ ارفع الطلب والعرض
   await sbUpsert('requests', reqToRow(r));
   await sbUpsert('offers', offerToRow(o));
   render();
@@ -1267,24 +1272,120 @@ function renderRoutes() {
 async function initTripMap(reqId) {
   const r = state.requests.find(x => x.id === reqId); if (!r) return;
   const el = document.getElementById('tripMap'); if (!el) return;
-  const a = r.pickupPoint || {lat: 25.6872, lon: 32.6396}, b = r.dropPoint || {lat: 25.69, lon: 32.65};
-  el.innerHTML = `<div id="leafletTrip" style="height:340px;border-radius:16px;overflow:hidden;background:#eee"></div>`;
+
+  if (el.offsetHeight === 0) { setTimeout(() => initTripMap(reqId), 300); return; }
+
+  const a = r.pickupPoint || {lat: 25.6872, lon: 32.6396};
+  const b = r.dropPoint   || {lat: 25.69,  lon: 32.65};
+
+  el.innerHTML = `<div id="leafletTrip" style="height:340px;border-radius:16px;overflow:hidden;background:#eee"></div><p class="hint" id="tripEta">جارٍ حساب المسار…</p>`;
+
   try {
+    if (typeof L === 'undefined') throw Error('Leaflet');
     if (state.tripMap) { try { state.tripMap.remove(); } catch {} }
-    const m = L.map(document.getElementById('leafletTrip'), {center: [a.lat, a.lon], zoom: 15});
+    state.tripMap = null;
+
+    const m = L.map('leafletTrip', {center: [a.lat, a.lon], zoom: 15, scrollWheelZoom: true});
     state.tripMap = m;
-    L.tileLayer(state.mapType === 'satellite'
-      ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-      : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {maxZoom:19}).addTo(m);
-    L.marker([a.lat, a.lon], {icon: pinIcon('#16a34a','📍')}).addTo(m);
-    L.marker([b.lat, b.lon], {icon: pinIcon('#ef7d2e','🏁')}).addTo(m);
-    const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`);
-    const j = await res.json();
-    const coords = j.routes?.[0]?.geometry?.coordinates?.map(c => [c[1], c[0]]) || [[a.lat, a.lon], [b.lat, b.lon]];
+
+    L.tileLayer(
+      state.mapType === 'satellite'
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      {maxZoom: 19}
+    ).addTo(m);
+
+    L.marker([a.lat, a.lon], {icon: pinIcon('#16a34a','📍')}).addTo(m).bindPopup('الاستلام');
+    L.marker([b.lat, b.lon], {icon: pinIcon('#ef7d2e','🏁')}).addTo(m).bindPopup('الوصول');
+
+    let coords = [[a.lat, a.lon], [b.lat, b.lon]];
+    try {
+      const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`);
+      const j = await res.json();
+      if (j.routes?.[0]?.geometry?.coordinates?.length) {
+        coords = j.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
+        const eta = document.getElementById('tripEta');
+        if (eta) eta.textContent = `المسافة ${(j.routes[0].distance/1000).toFixed(1)} كم · الزمن ${Math.round(j.routes[0].duration/60)} دقيقة`;
+      }
+    } catch {}
+
     state.tripRouteCoords = coords;
     const line = L.polyline(coords, {color:'#ef7d2e', weight:6}).addTo(m);
-    m.fitBounds(line.getBounds(), {padding: [30, 30]});
-  } catch { el.innerHTML = gmapEmbed(a.lat, a.lon); }
+    try { m.fitBounds(line.getBounds(), {padding: [30, 30]}); } catch {}
+
+    startArrow(r);
+
+    setTimeout(() => { try { m.invalidateSize(); } catch {} }, 400);
+  } catch (e) {
+    console.error('initTripMap error', e);
+    el.innerHTML = gmapEmbed(a.lat, a.lon);
+  }
+}
+
+// =========================================================
+// السهم المتحرك على المسار
+// =========================================================
+function startArrow(r) {
+  if (state.liveTimer) clearInterval(state.liveTimer);
+  const coords = state.tripRouteCoords || [];
+  if (!coords.length || !state.tripMap) return;
+
+  let idx = 0;
+  const mk = (pos, ang) => {
+    if (state.tripArrow) { try { state.tripMap.removeLayer(state.tripArrow); } catch {} }
+    state.tripArrow = L.marker(pos, {icon: arrowIcon(ang), zIndexOffset: 1000})
+      .addTo(state.tripMap).bindPopup('🛺 السائق هنا');
+  };
+
+  const step = () => {
+    if (r.driverLocation) {
+      const dl = r.driverLocation;
+      let best = {d: 1e9, i: idx};
+      coords.forEach((c, i) => {
+        const d = distKm({lat: dl.lat, lon: dl.lon}, {lat: c[0], lon: c[1]});
+        if (d < best.d) best = {d, i};
+      });
+      idx = best.i;
+      const p = coords[idx] || [dl.lat, dl.lon];
+      const n = coords[Math.min(idx + 1, coords.length - 1)] || p;
+      const ang = Math.atan2(n[1] - p[1], n[0] - p[0]) * 180 / Math.PI + 90;
+      mk([dl.lat, dl.lon], ang);
+      return;
+    }
+
+    if (idx >= coords.length - 1) idx = 0;
+    const p = coords[idx];
+    const n = coords[Math.min(idx + 1, coords.length - 1)];
+    const ang = Math.atan2(n[1] - p[1], n[0] - p[0]) * 180 / Math.PI + 90;
+    mk(p, ang);
+    idx++;
+  };
+
+  step();
+  state.liveTimer = setInterval(step, 1200);
+}
+
+// =========================================================
+// التتبع الحي (خارج handle)
+// =========================================================
+function startLiveTracking(reqId) {
+  const r = state.requests.find(x => x.id === reqId);
+  if (!r) return;
+  if (!navigator.geolocation) { toast('الموقع غير متاح'); return; }
+  navigator.geolocation.watchPosition(
+    pos => {
+      r.driverLocation = {
+        lat: pos.coords.latitude,
+        lon: pos.coords.longitude,
+        updatedAt: new Date().toISOString()
+      };
+      sbUpsert('requests', reqToRow(r));
+      if (state.tripMap) startArrow(r);
+    },
+    () => toast('تعذر الوصول للموقع'),
+    {enableHighAccuracy: true, maximumAge: 3000, timeout: 10000}
+  );
+  toast('التتبع الحي شغال 📍');
 }
 
 async function reverseGeocode(lat, lon) {
@@ -1365,9 +1466,13 @@ document.addEventListener('click', e => {
   if (el) { e.preventDefault(); handle(el, e); }
 });
 
+// =========================================================
+// handle() — مُغلَقة بالكامل
+// =========================================================
 function handle(el) {
   const a = el.dataset.action;
   if (!a) return;
+
   if (a === 'go') go(el.dataset.screen);
   if (a === 'start') startService(el.dataset.service);
   if (a === 'auth-mode') { state.authMode = el.dataset.mode; render(); }
@@ -1383,78 +1488,119 @@ function handle(el) {
   if (a === 'choose-route') { state.selRoute = Number(el.dataset.idx); renderRoutes(); }
   if (a === 'refresh') { toast('جارٍ المزامنة...'); syncAll().then(() => { toast('تم'); render(); }); }
   if (a === 'accept') acceptOffer(el.dataset.offer);
+
   if (a === 'status') {
     const r = state.requests.find(x => x.id === state.activeId);
-    if (r) { r.status = el.dataset.status; sbUpsert('requests', reqToRow(r)); render(); toast('تم التحديث'); }
+    if (r) {
+      r.status = el.dataset.status;
+      sbUpsert('requests', reqToRow(r));
+      render();
+      toast('تم التحديث');
+      if (r.status === 'in_progress' || r.status === 'accepted') {
+        setTimeout(() => initTripMap(r.id), 400);
+      }
+    }
   }
+
   if (a === 'driver-start') {
     const r = state.requests.find(x => x.id === el.dataset.id);
-    if (r) { r.status = 'in_progress'; sbUpsert('requests', reqToRow(r)); render(); toast('بدأت الرحلة'); }
+    if (r) {
+      r.status = 'in_progress';
+      sbUpsert('requests', reqToRow(r));
+      state.activeId = r.id;
+      render();
+      toast('بدأت الرحلة');
+      setTimeout(() => initTripMap(r.id), 500);
+    }
   }
+
   if (a === 'driver-complete') {
     const r = state.requests.find(x => x.id === el.dataset.id);
     if (r) {
       const photo = state.afterPhotoByRequest?.[r.id];
       if (!photo) { toast('التقط صورة إثبات التسليم'); return; }
       r.afterPhoto = photo; r.status = 'completed';
-      sbUpsert('requests', reqToRow(r)); render(); toast('تم إنهاء الرحلة');
+      sbUpsert('requests', reqToRow(r));
+      render();
+      toast('تم إنهاء الرحلة');
     }
   }
+
   if (a === 'share-location') {
     const r = state.requests.find(x => x.id === el.dataset.id);
     if (r && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(pos => {
         r.driverLocation = {lat: pos.coords.latitude, lon: pos.coords.longitude, updatedAt: new Date().toISOString()};
-        sbUpsert('requests', reqToRow(r)); toast('تم مشاركة موقعك'); render();
+        sbUpsert('requests', reqToRow(r));
+        toast('تم مشاركة موقعك');
+        render();
       });
     }
   }
+
   if (a === 'rate-customer') {
     const r = state.requests.find(x => x.id === el.dataset.id);
     const score = +document.getElementById('driverRate-' + r.id).value;
     const rating = {id: uid(), requestId: r.id, driverId: r.driverId, score, note: '', forUser: r.customerId};
-    sbUpsert('ratings', ratingToRow(rating)); state.ratings.push(rating); toast('تم تقييم العميل'); render();
+    sbUpsert('ratings', ratingToRow(rating));
+    state.ratings.push(rating);
+    toast('تم تقييم العميل');
+    render();
   }
+
   if (a === 'rate') {
     const r = state.requests.find(x => x.id === state.activeId);
     const score = +document.getElementById('ratingScore').value;
     const note = document.getElementById('ratingNote').value;
     const rating = {id: uid(), requestId: r.id, driverId: r.driverId, score, note, forUser: r.driverId};
-    sbUpsert('ratings', ratingToRow(rating)); state.ratings.push(rating); toast('شكراً لتقييمك'); render();
+    sbUpsert('ratings', ratingToRow(rating));
+    state.ratings.push(rating);
+    toast('شكراً لتقييمك');
+    render();
   }
+
   if (a === 'driver-approve') {
     const u = state.users.find(x => x.id === el.dataset.id);
     if (u) { u.driverStatus = 'approved'; sbUpsert('users', userToRow(u)); toast('تمت الموافقة'); render(); }
   }
+
   if (a === 'driver-reject') {
     const u = state.users.find(x => x.id === el.dataset.id);
     const reason = prompt('سبب الرفض:', '');
     if (u && reason != null) { u.driverStatus = 'rejected'; u.driverRejectReason = reason; sbUpsert('users', userToRow(u)); toast('تم الرفض'); render(); }
   }
+
   if (a === 'admin-toggle-user') {
     const u = state.users.find(x => x.id === el.dataset.id);
     if (u) { u.blocked = !u.blocked; sbUpsert('users', userToRow(u)); toast(u.blocked ? 'تم الحظر' : 'تم رفع الحظر'); render(); }
   }
+
   if (a === 'admin-assign') {
     const r = state.requests.find(x => x.id === el.dataset.id);
     const d = state.users.find(x => x.id === document.getElementById('assign-' + r.id).value);
     if (r && d) { r.driverId = d.id; r.acceptedDriver = d.name; r.status = 'accepted'; sbUpsert('requests', reqToRow(r)); toast('تم التوزيع'); render(); }
   }
+
   if (a === 'topup-approve') {
     const x = state.topups.find(v => v.id === el.dataset.id);
     if (x && x.status === 'pending') {
       const c = topupCalc(x.amount); x.fee = c.fee; x.net = c.net; x.status = 'approved';
       const u = state.users.find(v => v.id === x.driverId);
       if (u) { u.balance = Number(u.balance || 0) + c.net; u.totalRecharged = Number(u.totalRecharged || 0) + c.net; sbUpsert('users', userToRow(u)); }
-      sbUpsert('topups', topupToRow(x)); toast('تمت الموافقة'); render();
+      sbUpsert('topups', topupToRow(x));
+      toast('تمت الموافقة');
+      render();
     }
   }
+
   if (a === 'topup-reject') {
     const x = state.topups.find(v => v.id === el.dataset.id);
     const reason = prompt('سبب الرفض:', '');
     if (x && reason != null) { x.status = 'rejected'; x.rejectReason = reason; sbUpsert('topups', topupToRow(x)); render(); }
   }
+
   if (a === 'admin-tab') { state.adminTab = el.dataset.tab; render(); }
+
   if (a === 'save-dev') {
     state.settings.commission = Number(document.getElementById('commission').value || 0);
     state.settings.emergency = document.getElementById('emergency').value || '123';
@@ -1471,10 +1617,12 @@ function handle(el) {
     };
     sbUpsert('settings', {key: 'app', value: state.settings}, 'key').then(() => toast('تم الحفظ في Supabase'));
   }
+
   if (a === 'copy-ussd') {
     const code = document.getElementById('topupUSSDCode')?.textContent || '';
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(code).then(() => toast('تم نسخ الكود'));
   }
+
   if (a === 'locate') {
     const target = el.dataset.target || state.mapTarget;
     if (!navigator.geolocation) { toast('الموقع غير متاح'); return; }
@@ -1483,13 +1631,27 @@ function handle(el) {
       state.map?.setView([p.coords.latitude, p.coords.longitude], 16);
     });
   }
+
   if (a === 'otp-cancel') { state.pendingSignup = null; state.otpStep = null; render(); }
+
   if (a === 'start-live-driver') {
     const mine = state.requests.find(r => r.driverId === user()?.id && (r.status === 'accepted' || r.status === 'in_progress'));
-    if (mine) { state.activeId = mine.id; go('request'); } else toast('مفيش رحلة نشطة');
+    if (mine) {
+      state.activeId = mine.id;
+      go('request');
+      setTimeout(() => { initTripMap(mine.id); startLiveTracking(mine.id); }, 600);
+    } else toast('مفيش رحلة نشطة');
   }
-}
 
+  if (a === 'start-live') {
+    startLiveTracking(el.dataset.id);
+    initTripMap(el.dataset.id);
+  }
+} // ✅ نهاية handle
+
+// =========================================================
+// submit
+// =========================================================
 document.addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
@@ -1500,7 +1662,6 @@ document.addEventListener('submit', async e => {
     const password = String(fd.get('password') || '');
 
     if (state.authMode === 'login') {
-      // ✅ البحث في Supabase
       const rows = await sbGet('users', `select=*&phone=eq.${encodeURIComponent(phone)}`);
       const row = rows.find(x => x.local_id);
       if (!row) { toast('رقم الهاتف غير مسجل'); return; }
@@ -1615,7 +1776,6 @@ document.addEventListener('change', async e => {
   if (t.id === 'topupMethodSelect') { state.topupMethod = t.value; render(); }
 });
 
-// تعديل السعر يدوياً
 document.addEventListener('input', e => {
   const f = document.getElementById('bookingForm');
   if (!f) return;
@@ -1629,9 +1789,10 @@ document.addEventListener('input', e => {
 });
 
 // =========================================================
-// SQL التحديث (شغّله في Supabase SQL Editor)
+// SQL — يمكن نسخه من Console عبر: console.log(window.YALLA_SQL)
 // =========================================================
 window.YALLA_SQL = `
+-- ============ Migration: requests ============
 alter table public.requests add column if not exists local_id text;
 alter table public.requests add column if not exists customer_local_id text;
 alter table public.requests add column if not exists customer_name text;
@@ -1646,13 +1807,37 @@ alter table public.requests add column if not exists driver_lat double precision
 alter table public.requests add column if not exists driver_lon double precision;
 alter table public.requests add column if not exists driver_location_at timestamptz;
 create unique index if not exists requests_local_id_key on public.requests(local_id);
+alter table public.requests alter column customer_id drop not null;
+alter table public.requests alter column driver_id drop not null;
+alter table public.requests alter column service drop not null;
+alter table public.requests alter column pickup drop not null;
+alter table public.requests alter column dropoff drop not null;
+alter table public.requests alter column price drop not null;
+alter table public.requests alter column delivery_price drop not null;
+alter table public.requests alter column porter_price drop not null;
+alter table public.requests alter column workers drop not null;
+alter table public.requests alter column status drop not null;
+alter table public.requests alter column price set default 0;
+alter table public.requests alter column delivery_price set default 0;
+alter table public.requests alter column porter_price set default 0;
+alter table public.requests alter column workers set default 0;
+alter table public.requests alter column status set default 'searching';
 
+-- ============ Migration: offers ============
 alter table public.offers add column if not exists local_id text;
 alter table public.offers add column if not exists request_local_id text;
 alter table public.offers add column if not exists driver_local_id text;
 alter table public.offers add column if not exists driver_name text;
 create unique index if not exists offers_local_id_key on public.offers(local_id);
+alter table public.offers alter column request_id drop not null;
+alter table public.offers alter column driver_id drop not null;
+alter table public.offers alter column price drop not null;
+alter table public.offers alter column price set default 0;
+alter table public.offers alter column status set default 'pending';
+alter table public.offers alter column has_rope set default false;
+alter table public.offers alter column has_cover set default false;
 
+-- ============ Migration: users ============
 alter table public.users add column if not exists local_id text;
 alter table public.users add column if not exists balance numeric(12,2) default 0;
 alter table public.users add column if not exists total_recharged numeric(12,2) default 0;
@@ -1662,7 +1847,11 @@ alter table public.users add column if not exists driver_docs jsonb;
 alter table public.users add column if not exists toktok_number text;
 alter table public.users add column if not exists driver_reject_reason text;
 create unique index if not exists users_local_id_key on public.users(local_id);
+alter table public.users alter column blocked set default false;
+alter table public.users alter column balance set default 0;
+alter table public.users alter column total_recharged set default 0;
 
+-- ============ Migration: topups ============
 alter table public.topups add column if not exists local_id text;
 alter table public.topups add column if not exists driver_local_id text;
 alter table public.topups add column if not exists driver_name text;
@@ -1672,24 +1861,33 @@ alter table public.topups add column if not exists fee numeric(12,2) default 0;
 alter table public.topups add column if not exists net numeric(12,2) default 0;
 alter table public.topups add column if not exists reject_reason text;
 create unique index if not exists topups_local_id_key on public.topups(local_id);
+alter table public.topups alter column amount drop not null;
+alter table public.topups alter column status drop not null;
 
+-- ============ Migration: expenses ============
 alter table public.expenses add column if not exists local_id text;
 create unique index if not exists expenses_local_id_key on public.expenses(local_id);
+alter table public.expenses alter column title drop not null;
+alter table public.expenses alter column amount drop not null;
 
+-- ============ Migration: ratings ============
 alter table public.ratings add column if not exists local_id text;
 alter table public.ratings add column if not exists request_local_id text;
 alter table public.ratings add column if not exists driver_local_id text;
 create unique index if not exists ratings_local_id_key on public.ratings(local_id);
+alter table public.ratings alter column score drop not null;
+alter table public.ratings alter column stars drop not null;
 
+-- ============ settings ============
 create table if not exists public.settings (key text primary key, value jsonb not null default '{}'::jsonb);
 
--- حذف الصفوف القديمة الفاسدة بدون local_id
+-- ============ حذف الصفوف القديمة الفاسدة ============
 delete from public.requests where local_id is null;
 delete from public.offers where local_id is null;
 delete from public.users where local_id is null;
 delete from public.topups where local_id is null;
 
--- RLS للسماح للمفتاح anon بالوصول الكامل (مؤقت)
+-- ============ RLS ============
 alter table public.requests enable row level security;
 alter table public.offers enable row level security;
 alter table public.users enable row level security;
@@ -1700,22 +1898,47 @@ alter table public.settings enable row level security;
 
 drop policy if exists "anon_all" on public.requests;
 create policy "anon_all" on public.requests for all using (true) with check (true);
+
 drop policy if exists "anon_all" on public.offers;
 create policy "anon_all" on public.offers for all using (true) with check (true);
+
 drop policy if exists "anon_all" on public.users;
 create policy "anon_all" on public.users for all using (true) with check (true);
+
 drop policy if exists "anon_all" on public.topups;
 create policy "anon_all" on public.topups for all using (true) with check (true);
+
 drop policy if exists "anon_all" on public.expenses;
 create policy "anon_all" on public.expenses for all using (true) with check (true);
+
 drop policy if exists "anon_all" on public.ratings;
 create policy "anon_all" on public.ratings for all using (true) with check (true);
+
 drop policy if exists "anon_all" on public.settings;
 create policy "anon_all" on public.settings for all using (true) with check (true);
+
+-- ============ settings app ============
+insert into public.settings (key, value)
+values ('app', '{
+  "commission": 5,
+  "emergency": "123",
+  "topupFeePct": 0,
+  "wallets": {"vodafone":"","instapay":"","orange":"","etisalat":"","bank":""},
+  "pricing": {
+    "baseFare": 20,
+    "perKm": 6,
+    "minFare": 30,
+    "porterFee": 10,
+    "surgeFactor": 1,
+    "surgeThreshold": 6,
+    "surgeStep": 0.1
+  }
+}'::jsonb)
+on conflict (key) do update set value = excluded.value;
 `;
 
 // =========================================================
-// بدء التشغيل
+// boot
 // =========================================================
 (async function boot() {
   if (state.user) {
@@ -1723,7 +1946,7 @@ create policy "anon_all" on public.settings for all using (true) with check (tru
   }
   render();
   await syncAll(true);
-  // مزامنة دورية كل 10 ثوانٍ
+  render();
   setInterval(() => { if (user()) syncAll(true); }, 10000);
 })();
 
