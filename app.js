@@ -314,8 +314,8 @@
 
 // ===== YALLA TOKTOK - SUPABASE ONLY =====
 // حط هنا رابط مشروعك والمفتاح العام anon فقط - ممنوع service_role
-const SUPABASE_URL = "https://PUT-YOUR-PROJECT-REF.supabase.co";
-const SUPABASE_KEY = "PUT-YOUR-ANON-KEY-HERE";
+const SUPABASE_URL = "https://zmminethmyaqgayaqqte.supabase.co";
+const SUPABASE_KEY = "sb_publishable_34nkKdzJYwYiIQgYlyGzVg_jDn-dWuO";
 const SUPABASE_ONLY = true;
 
 const SERVICES=[
