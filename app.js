@@ -1,5 +1,8 @@
 (() => {
 'use strict';
+
+  const SUPABASE_URL = "https://zmminethmyaqgayaqqte.supabase.co";
+const SUPABASE_KEY = "sb_publishable_34nkKdzJYwYiIQgYlyGzVg_jDn-dWuO";
 const SERVICES=[
 {id:'goods',title:'نقل أغراض',sub:'أثاث، أجهزة، كراتين، بضائع وتوصيلات — خدمة يلا توكتوك الوحيدة',icon:'📦',color:'blue'}
 ];
