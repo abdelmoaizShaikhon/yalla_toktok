@@ -1368,52 +1368,51 @@ async function autoSync() {
     }
 
     // -------- سحب الطلبات من السحابة --------
-    let cloudReqs = await sbGet('requests');
-    if (cloudReqs.length) {
-      let seen = new Set(state.requests.map(r => r.id));
-      let added = false;
-      for (let c of cloudReqs) {
-        if (c.local_id && !seen.has(c.local_id)) {
-          state.requests.unshift({
-            id: c.local_id,
-            customerId: c.customer_local_id || '',   // ✅ مهم جداً
-            customerName: c.customer_name || '',     // ✅ مهم جداً
-            service: c.service,
-            pickup: c.pickup,
-            dropoff: c.dropoff,
-            details: c.details || '',
-            deliveryPrice: Number(c.delivery_price || 0),
-            porterPrice: Number(c.porter_price || 0),
-            price: Number(c.price || 0),
-            acceptedPrice: c.accepted_price != null ? Number(c.accepted_price) : undefined,
-            driverId: c.driver_local_id || undefined,   // ✅
-            acceptedDriver: c.driver_name || undefined, // ✅
-            toktokType: c.toktok_type,
-            workers: c.workers || 0,
-            pickupPoint: c.pickup_lat != null ? {lat: Number(c.pickup_lat), lon: Number(c.pickup_lon)} : null,
-            dropPoint: c.drop_lat != null ? {lat: Number(c.drop_lat), lon: Number(c.drop_lon)} : null,
-            driverLocation: c.driver_lat != null ? {lat: Number(c.driver_lat), lon: Number(c.driver_lon), updatedAt: c.driver_location_at} : undefined,
-            createdAt: c.created_at,
-            status: c.status
-          });
-          added = true;
-        } else if (c.local_id) {
-          // ✅ تحديث الطلب المحلي بحالة السحابة (قبول السائق، بدء، إكمال)
-          let local = state.requests.find(r => r.id === c.local_id);
-          if (local) {
-            if (c.status) local.status = c.status;
-            if (c.accepted_price != null) local.acceptedPrice = Number(c.accepted_price);
-            if (c.driver_local_id) local.driverId = c.driver_local_id;
-            if (c.driver_name) local.acceptedDriver = c.driver_name;
-            if (c.customer_local_id && !local.customerId) local.customerId = c.customer_local_id;
-            if (c.customer_name && !local.customerName) local.customerName = c.customer_name;
-          }
-        }
+   // -------- سحب الطلبات من السحابة --------
+let cloudReqs = await sbGet('requests');
+if (cloudReqs.length) {
+  let seen = new Set(state.requests.map(r => r.id));
+  let added = false;
+  for (let c of cloudReqs) {
+    if (!c.local_id) continue; // ✅ تجاهل الصفوف الفاسدة القديمة
+    if (!seen.has(c.local_id)) {
+      state.requests.unshift({
+        id: c.local_id,
+        customerId: c.customer_local_id || '',
+        customerName: c.customer_name || '',
+        service: c.service,
+        pickup: c.pickup,
+        dropoff: c.dropoff,
+        details: c.details || '',
+        deliveryPrice: Number(c.delivery_price || 0),
+        porterPrice: Number(c.porter_price || 0),
+        price: Number(c.price || 0),
+        acceptedPrice: c.accepted_price != null ? Number(c.accepted_price) : undefined,
+        driverId: c.driver_local_id || undefined,
+        acceptedDriver: c.driver_name || undefined,
+        toktokType: c.toktok_type,
+        workers: c.workers || 0,
+        pickupPoint: c.pickup_lat != null ? {lat: Number(c.pickup_lat), lon: Number(c.pickup_lon)} : null,
+        dropPoint: c.drop_lat != null ? {lat: Number(c.drop_lat), lon: Number(c.drop_lon)} : null,
+        driverLocation: c.driver_lat != null ? {lat: Number(c.driver_lat), lon: Number(c.driver_lon), updatedAt: c.driver_location_at} : undefined,
+        createdAt: c.created_at,
+        status: c.status
+      });
+      added = true;
+    } else {
+      let local = state.requests.find(r => r.id === c.local_id);
+      if (local) {
+        if (c.status) local.status = c.status;
+        if (c.accepted_price != null) local.acceptedPrice = Number(c.accepted_price);
+        if (c.driver_local_id) local.driverId = c.driver_local_id;
+        if (c.driver_name) local.acceptedDriver = c.driver_name;
+        if (c.customer_local_id && !local.customerId) local.customerId = c.customer_local_id;
+        if (c.customer_name && !local.customerName) local.customerName = c.customer_name;
       }
-      if (added) write('yt_requests', state.requests);
-      else write('yt_requests', state.requests);
     }
-
+  }
+  write('yt_requests', state.requests);
+}
     // -------- سحب المستخدمين --------
     let cloudUsers = await sbGet('users');
     if (cloudUsers.length) {
