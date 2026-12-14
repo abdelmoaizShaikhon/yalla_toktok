@@ -1,4 +1,3 @@
-
 (() => {
 'use strict';
 // SUPABASE ONLY - لا يوجد حفظ محلي للطلبات / العروض / المستخدمين
@@ -94,7 +93,7 @@ function scheduleAutoSync(){ if(state.db.mode!=='supabase'||!state.db.url||!stat
 async function sbUpsert(table, body){
   if(state.db.mode!=='supabase'||!state.db.url||!state.db.key) return null;
   let url=state.db.url.replace(/\/$/,'')+'/rest/v1/'+table+'?on_conflict=local_id';
-  try{ let r=await fetch(url,{method:'POST',headers:{apikey:state.db.key,Authorization:'Bearer '+state.db.key,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify(body)}); if(!r.ok){ let txt=''; try{txt=await r.text()}catch{} window.__sbLastError=table+' HTTP '+r.status+' '+String(txt).slice(0,300); console.warn('Supabase upsert failed',table,r.status,txt); return null; } window.__sbLastError=''; return await r.json().catch(()=>null); }catch(er){ window.__sbLastError=table+' '+er.message; console.warn('sbUpsert error',er); return null; }
+  try{ let r=await fetch(url,{method:'POST',headers:{apikey:state.db.key,Authorization:'Bearer '+state.db.key,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify(body)}); if(!r.ok){ let txt=''; try{txt=await r.text()}catch{} window.__sbLastError=table+' HTTP '+r.status+' '+String(txt).slice(0,300); console.warn('Supabase upsert failed',table,r.status,txt); if(String(txt).includes('invalid input syntax for type uuid')){ state.dbTest='⚠ نفذ تعديل Supabase أولا: حول customer_id من uuid لـ text + أضف local_id'; toast('نفذ تعديل Supabase أولا: customer_id لازم يبقى text'); } return null; } window.__sbLastError=''; return await r.json().catch(()=>null); }catch(er){ window.__sbLastError=table+' '+er.message; console.warn('sbUpsert error',er); return null; }
 }
 async function sbGet(table){
   if(state.db.mode!=='supabase'||!state.db.url||!state.db.key) return [];
@@ -230,4 +229,3 @@ async function loadFromSupabase(){
 }
 loadFromSupabase();
 })();
-
